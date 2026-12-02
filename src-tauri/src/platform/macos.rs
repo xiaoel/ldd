@@ -82,7 +82,7 @@ extern "C" {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
-    fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrusted() -> u8;
     fn AXUIElementCreateApplication(pid: libc::pid_t) -> *const c_void;
     fn AXUIElementCopyAttributeValue(
         element: *const c_void,
@@ -150,6 +150,7 @@ extern "C" {
         address: *const AudioObjectPropertyAddress,
         qualifier_data_size: u32,
         qualifier_data: *const c_void,
+        data_size: u32,
         data_used: *mut u32,
         data: *mut c_void,
     ) -> i32;
@@ -822,7 +823,7 @@ impl PlatformAdapter for MacosPlatformAdapter {
             }
         }
 
-        if !unsafe { AXIsProcessTrusted() } {
+        if unsafe { AXIsProcessTrusted() } == 0 {
             return Err(
                 "自动粘贴需要 macOS 辅助功能权限，内容已复制至剪贴板，请直接按 Cmd+V"
                     .to_string(),
@@ -1215,7 +1216,7 @@ fn cf_dict_get_type(dict: &CFDictionary, key: CFStringRef) -> Option<CFType> {
 }
 
 fn read_focused_window_title_if_trusted(pid: libc::pid_t) -> Option<String> {
-    if !unsafe { AXIsProcessTrusted() } {
+    if unsafe { AXIsProcessTrusted() } == 0 {
         return None;
     }
 
@@ -1431,7 +1432,11 @@ fn is_any_cmio_camera_running() -> bool {
     }
 
     let count = (data_size as usize) / std::mem::size_of::<u32>();
+    if count == 0 {
+        return false;
+    }
     let mut devices = vec![0u32; count];
+    let buf_size = std::mem::size_of_val(devices.as_slice()) as u32;
     let mut used: u32 = 0;
     let status = unsafe {
         CMIOObjectGetPropertyData(
@@ -1439,6 +1444,7 @@ fn is_any_cmio_camera_running() -> bool {
             &addr,
             0,
             std::ptr::null(),
+            buf_size,
             &mut used,
             devices.as_mut_ptr().cast::<c_void>(),
         )
@@ -1453,17 +1459,19 @@ fn is_any_cmio_camera_running() -> bool {
         m_element: K_CMIO_OBJECT_PROPERTY_ELEMENT_MAIN,
     };
 
-    let actual_count = (used as usize) / std::mem::size_of::<u32>();
+    let actual_count = ((used as usize) / std::mem::size_of::<u32>()).min(devices.len());
     for &dev_id in devices.iter().take(actual_count) {
         let mut is_running: u32 = 0;
-        let mut prop_size = std::mem::size_of::<u32>() as u32;
+        let prop_size = std::mem::size_of::<u32>() as u32;
+        let mut prop_used: u32 = 0;
         let st = unsafe {
             CMIOObjectGetPropertyData(
                 dev_id,
                 &running_addr,
                 0,
                 std::ptr::null(),
-                &mut prop_size,
+                prop_size,
+                &mut prop_used,
                 (&mut is_running as *mut u32).cast::<c_void>(),
             )
         };
@@ -1497,8 +1505,11 @@ fn is_any_coreaudio_mic_running() -> bool {
     }
 
     let count = (data_size as usize) / std::mem::size_of::<u32>();
+    if count == 0 {
+        return false;
+    }
     let mut devices = vec![0u32; count];
-    let mut io_size = data_size;
+    let mut io_size = std::mem::size_of_val(devices.as_slice()) as u32;
     let status = unsafe {
         AudioObjectGetPropertyData(
             K_AUDIO_OBJECT_SYSTEM_OBJECT,
@@ -1524,7 +1535,7 @@ fn is_any_coreaudio_mic_running() -> bool {
         m_element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
     };
 
-    let actual_count = (io_size as usize) / std::mem::size_of::<u32>();
+    let actual_count = ((io_size as usize) / std::mem::size_of::<u32>()).min(devices.len());
     for &dev_id in devices.iter().take(actual_count) {
         let mut streams_size: u32 = 0;
         let has_input = unsafe {
@@ -1765,6 +1776,7 @@ fn read_network_totals_bytes() -> (u64, u64) {
     {
         return read_network_totals_getifaddrs();
     }
+    let len = len.min(buf.len());
 
     let mut in_bytes: u64 = 0;
     let mut out_bytes: u64 = 0;
@@ -1819,7 +1831,8 @@ fn read_network_totals_getifaddrs() -> (u64, u64) {
                     std::borrow::Cow::Borrowed("")
                 };
                 if name.starts_with("en") || name.starts_with("pdp_ip") {
-                    let data = unsafe { &*(ifa.ifa_data.cast::<libc::if_data>()) };
+                    let data =
+                        unsafe { std::ptr::read_unaligned(ifa.ifa_data.cast::<libc::if_data>()) };
                     in_bytes = in_bytes.saturating_add(data.ifi_ibytes as u64);
                     out_bytes = out_bytes.saturating_add(data.ifi_obytes as u64);
                 }
