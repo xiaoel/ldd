@@ -1807,7 +1807,7 @@ fn build_gpt2_unicode_to_byte() -> HashMap<char, u8> {
     }
 
     let mut map = HashMap::with_capacity(256);
-    for (b, c) in bs.into_iter().zip(cs.into_iter()) {
+    for (b, c) in bs.into_iter().zip(cs) {
         if let Some(ch) = char::from_u32(c) {
             map.insert(ch, b);
         }

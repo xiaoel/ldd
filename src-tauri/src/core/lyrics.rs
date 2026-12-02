@@ -678,8 +678,7 @@ fn parse_lrc_timestamp(tag: &str) -> Option<f64> {
     }
 
     let frac: f64 = match frac_str {
-        None => 0.0,
-        Some(f) if f.is_empty() => 0.0,
+        None | Some("") => 0.0,
         Some(f) => {
             let val = f.parse::<u32>().ok()? as f64;
             match f.len() {
