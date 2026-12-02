@@ -10,14 +10,14 @@ permissions:
   contents: write
 
 jobs:
-  publish-tauri:
+  build:
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-latest
             args: '--target universal-apple-darwin'
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            rust_targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
           - platform: windows-latest
             args: ''
             rust_targets: ''
@@ -64,14 +64,87 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
-      - name: Build and publish Tauri release
-        uses: tauri-apps/tauri-action@v0
+      - name: Build universal MCP stdio helper (macOS)
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --bin island-mcp-stdio --target aarch64-apple-darwin
+          cargo build --manifest-path src-tauri/Cargo.toml --release --bin island-mcp-stdio --target x86_64-apple-darwin
+          mkdir -p src-tauri/target/universal-apple-darwin/release
+          lipo -create \
+            src-tauri/target/aarch64-apple-darwin/release/island-mcp-stdio \
+            src-tauri/target/x86_64-apple-darwin/release/island-mcp-stdio \
+            -output src-tauri/target/universal-apple-darwin/release/island-mcp-stdio
+          chmod +x src-tauri/target/universal-apple-darwin/release/island-mcp-stdio
+
+      - name: Build Tauri bundle
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CI: true
+        run: pnpm tauri build ${{ matrix.args }}
+
+      - name: Stage macOS release assets
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p release-staging
+          cp src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg release-staging/
+          tar -czf "release-staging/IslandAI_${VERSION}_universal.app.tar.gz" -C src-tauri/target/universal-apple-darwin/release/bundle/macos IslandAI.app
+          ls -lh release-staging/
+
+      - name: Stage Windows release assets
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $version = (node -p "require('./package.json').version").Trim()
+          New-Item -ItemType Directory -Force -Path release-staging | Out-Null
+          Copy-Item src-tauri/target/release/bundle/nsis/*-setup.exe release-staging/
+          Copy-Item src-tauri/target/release/bundle/msi/*.msi release-staging/
+          Copy-Item src-tauri/target/release/island-ai.exe "release-staging/IslandAI_${version}_x64_portable.exe"
+          Get-ChildItem release-staging
+
+      - name: Upload release assets
+        uses: actions/upload-artifact@v4
         with:
-          tagName: v__VERSION__
-          releaseName: 'IslandAI v__VERSION__'
-          releaseBody: 'See the assets below to download IslandAI for macOS (Universal) and Windows.'
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
+          name: release-assets-${{ matrix.platform }}
+          path: release-staging/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download release assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-assets-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          ls -lh release-assets/
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "IslandAI ${TAG}" \
+              --notes "IslandAI ${TAG} release for macOS (Universal: Apple Silicon + Intel, bundled with island-mcp-stdio) and Windows (x64 NSIS installer, MSI installer, and portable EXE)." \
+              --latest
+          fi
