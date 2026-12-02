@@ -41,6 +41,7 @@ import {
   type UpdateInfo,
 } from '@contracts/ipc';
 import { guessKindFromMime, guessMimeFromName } from './format';
+import { getOfflineSttModelMeta, type OfflineSttModelId } from './stt-models';
 
 export type UnlistenFn = () => void;
 
@@ -487,16 +488,30 @@ let mockMemos: MemoItem[] = [
   },
 ];
 
-let mockOfflineModel: OfflineModelStatus = {
-  modelId: 'whisper-tiny',
-  name: 'Whisper Tiny（多语言离线语音模型，约 151MB）',
-  sizeMb: 151,
-  installed: false,
-  downloading: false,
-  progress: 0,
-  downloadedBytes: 0,
-  totalBytes: 151 * 1024 * 1024,
+function createInitialMockOfflineModel(modelId: OfflineSttModelId): OfflineModelStatus {
+  const meta = getOfflineSttModelMeta(modelId);
+  return {
+    modelId: meta.id,
+    name: meta.mockFullName,
+    sizeMb: meta.sizeMb,
+    installed: false,
+    downloading: false,
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: meta.sizeMb * 1024 * 1024,
+  };
+}
+
+const mockOfflineModels: Record<OfflineSttModelId, OfflineModelStatus> = {
+  'whisper-tiny': createInitialMockOfflineModel('whisper-tiny'),
+  'whisper-base': createInitialMockOfflineModel('whisper-base'),
+  'whisper-small': createInitialMockOfflineModel('whisper-small'),
 };
+
+function getActiveMockOfflineModel(): OfflineModelStatus {
+  const meta = getOfflineSttModelMeta(mockSettings.stt?.localModelId);
+  return mockOfflineModels[meta.id];
+}
 
 let mockMeetingNotes: MeetingNote[] = [
   {
@@ -530,7 +545,7 @@ let mockModelDownloadTimer: number | null = null;
 let mockUpdaterTimer: number | null = null;
 
 let mockUpdateInfo: UpdateInfo = {
-  currentVersion: '1.0.4',
+  currentVersion: '1.0.5',
   latestVersion: '1.1.0',
   hasUpdate: true,
   releaseName: 'IslandAI v1.1.0 — 备忘录、会议纪要与一键更新',
@@ -980,7 +995,7 @@ async function handleMockCommand<K extends CommandName>(
       if (typeof window !== 'undefined') {
         const url = new URL(window.location.href);
         url.searchParams.set('view', 'settings');
-        window.open(url.toString(), 'island-ai-settings', 'width=900,height=660');
+        window.open(url.toString(), 'island-ai-settings', 'width=940,height=680');
       }
       return undefined as CommandContractMap[K]['result'];
     }
@@ -1830,61 +1845,65 @@ async function handleMockCommand<K extends CommandName>(
     }
 
     case COMMANDS.STT_GET_OFFLINE_MODEL_STATUS:
-      return { ...mockOfflineModel } as CommandContractMap[K]['result'];
+      return { ...getActiveMockOfflineModel() } as CommandContractMap[K]['result'];
 
     case COMMANDS.STT_DOWNLOAD_OFFLINE_MODEL: {
-      if (mockOfflineModel.installed) {
-        return { ...mockOfflineModel } as CommandContractMap[K]['result'];
+      const targetId = getOfflineSttModelMeta(mockSettings.stt?.localModelId).id;
+      const current = mockOfflineModels[targetId];
+      if (current.installed) {
+        return { ...current } as CommandContractMap[K]['result'];
       }
       if (mockModelDownloadTimer !== null) {
         window.clearInterval(mockModelDownloadTimer);
       }
-      mockOfflineModel = {
-        ...mockOfflineModel,
+      mockOfflineModels[targetId] = {
+        ...current,
         downloading: true,
         progress: 4,
-        downloadedBytes: Math.round(mockOfflineModel.totalBytes * 0.04),
+        downloadedBytes: Math.round(current.totalBytes * 0.04),
         error: undefined,
       };
-      void emitBridgeEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, { ...mockOfflineModel });
+      void emitBridgeEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, {
+        ...mockOfflineModels[targetId],
+      });
       mockModelDownloadTimer = window.setInterval(() => {
-        const nextPct = Math.min(100, mockOfflineModel.progress + 12);
+        const prev = mockOfflineModels[targetId];
+        const nextPct = Math.min(100, prev.progress + 12);
         const done = nextPct >= 100;
-        mockOfflineModel = {
-          ...mockOfflineModel,
+        const nextStatus: OfflineModelStatus = {
+          ...prev,
           downloading: !done,
           installed: done,
           progress: nextPct,
           downloadedBytes: done
-            ? mockOfflineModel.totalBytes
-            : Math.round((mockOfflineModel.totalBytes * nextPct) / 100),
-          path: done ? 'C:\\Users\\Demo\\AppData\\Local\\IslandAI\\models\\whisper-tiny.bin' : undefined,
+            ? prev.totalBytes
+            : Math.round((prev.totalBytes * nextPct) / 100),
+          path: done
+            ? `C:\\Users\\Demo\\AppData\\Local\\IslandAI\\models\\${targetId}.bin`
+            : undefined,
         };
-        void emitBridgeEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, { ...mockOfflineModel });
+        mockOfflineModels[targetId] = nextStatus;
+        if (getOfflineSttModelMeta(mockSettings.stt?.localModelId).id === targetId) {
+          void emitBridgeEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, { ...nextStatus });
+        }
         if (done && mockModelDownloadTimer !== null) {
           window.clearInterval(mockModelDownloadTimer);
           mockModelDownloadTimer = null;
         }
       }, 280);
-      return { ...mockOfflineModel } as CommandContractMap[K]['result'];
+      return { ...mockOfflineModels[targetId] } as CommandContractMap[K]['result'];
     }
 
     case COMMANDS.STT_DELETE_OFFLINE_MODEL: {
+      const targetId = getOfflineSttModelMeta(mockSettings.stt?.localModelId).id;
       if (mockModelDownloadTimer !== null) {
         window.clearInterval(mockModelDownloadTimer);
         mockModelDownloadTimer = null;
       }
-      mockOfflineModel = {
-        ...mockOfflineModel,
-        installed: false,
-        downloading: false,
-        progress: 0,
-        downloadedBytes: 0,
-        error: undefined,
-        path: undefined,
-      };
-      void emitBridgeEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, { ...mockOfflineModel });
-      return { ...mockOfflineModel } as CommandContractMap[K]['result'];
+      const nextStatus = createInitialMockOfflineModel(targetId);
+      mockOfflineModels[targetId] = nextStatus;
+      void emitBridgeEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, { ...nextStatus });
+      return { ...nextStatus } as CommandContractMap[K]['result'];
     }
 
     case COMMANDS.UPDATER_CHECK: {

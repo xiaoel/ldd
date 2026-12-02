@@ -156,9 +156,13 @@ pub async fn shelf_start_drag(
     let win = island_window(&app)?;
     let paths = state.shelf.resolve_existing_paths(&ids)?;
     let platform = state.platform.clone();
-    tokio::task::spawn_blocking(move || platform.start_file_drag(&win, paths))
-        .await
-        .map_err(|e| format!("File drag task failed: {e}"))?
+    let hit_test = state.hit_test.clone();
+    tokio::task::spawn_blocking(move || {
+        let _drag_guard = hit_test.begin_external_drag(&win);
+        platform.start_file_drag(&win, paths)
+    })
+    .await
+    .map_err(|e| format!("File drag task failed: {e}"))?
 }
 
 // ============================================================================
@@ -946,8 +950,8 @@ pub fn open_or_focus_settings(app: &AppHandle) -> Result<(), String> {
 
     let builder = WebviewWindowBuilder::new(app, "settings", settings_url)
         .title("IslandAI 设置")
-        .inner_size(760.0, 580.0)
-        .min_inner_size(640.0, 480.0)
+        .inner_size(940.0, 680.0)
+        .min_inner_size(780.0, 560.0)
         .center()
         .decorations(true)
         .transparent(false)

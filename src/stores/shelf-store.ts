@@ -14,7 +14,7 @@ interface ShelfStoreState {
   toggleSelect: (id: string) => void;
   clearSelection: () => void;
   packSelectedZip: (ids?: string[]) => Promise<ShelfItem | null>;
-  startNativeDrag: (ids: string[]) => Promise<void>;
+  startNativeDrag: (ids: string[]) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const useShelfStore = create<ShelfStoreState>((set, get) => ({
@@ -119,11 +119,21 @@ export const useShelfStore = create<ShelfStoreState>((set, get) => ({
   },
 
   startNativeDrag: async (ids) => {
-    if (ids.length === 0) return;
+    if (ids.length === 0) {
+      return { ok: false, error: '未选择可拖出的文件' };
+    }
     try {
       await invokeCommand(COMMANDS.SHELF_START_DRAG, { ids });
-    } catch {
-      // Ignore drag cancellation
+      return { ok: true };
+    } catch (err) {
+      const raw =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'string'
+            ? err
+            : '';
+      const message = raw.trim() || '无法拖出：原文件已移动或缺失';
+      return { ok: false, error: message };
     }
   },
 }));

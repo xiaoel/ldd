@@ -130,7 +130,7 @@ export function MediaPanel() {
               当前暂无播放中的音视频
             </h3>
             <p className="max-w-[380px] text-[11px] leading-relaxed text-zinc-400">
-              打开 Spotify、网易云、QQ 音乐或浏览器播放时自动同步封面频谱；下方可随时开启专注番茄钟与白噪音。
+              打开 Spotify、网易云、QQ 音乐、酷狗音乐或浏览器播放时自动同步封面频谱；下方可随时开启专注番茄钟与白噪音。
             </p>
           </div>
         </div>
@@ -141,14 +141,14 @@ export function MediaPanel() {
   }
 
   const accent = safeAccentColor(media.accentHex, '#E4E4E7');
-  const progressRatio =
-    media.durationSec > 0
-      ? Math.max(0, Math.min(1, media.positionSec / media.durationSec))
-      : 0;
+  const hasDuration = media.durationSec > 0;
+  const progressRatio = hasDuration
+    ? Math.max(0, Math.min(1, media.positionSec / media.durationSec))
+    : 0;
 
   const handleSeekClick = (e: MouseEvent<HTMLDivElement>) => {
     const rect = barRef.current?.getBoundingClientRect();
-    if (!rect || media.durationSec <= 0) return;
+    if (!rect || !hasDuration) return;
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     void control('seek', Math.round(ratio * media.durationSec));
   };
@@ -236,17 +236,18 @@ export function MediaPanel() {
 
       {/* Synchronized Current Lyric Highlight Line (NetEase / Web / SMTC) */}
       {media.lyricLine && media.lyricLine.trim().length > 0 && (
-        <div className="relative mt-1.5 flex h-[24px] items-center gap-1.5 overflow-hidden rounded-lg bg-white/[0.04] px-2.5 ring-1 ring-white/[0.06]">
-          <Music2 className="h-3 w-3 shrink-0 opacity-80" style={{ color: accent }} />
+        <div className="relative mt-1.5 flex h-[24px] items-center gap-1.5 overflow-hidden rounded-lg bg-white/[0.065] px-2.5 ring-1 ring-white/[0.10]">
+          <Music2 className="h-3 w-3 shrink-0 opacity-90" style={{ color: accent }} />
           <div className="min-w-0 flex-1 overflow-hidden">
             <AnimatePresence mode="wait" initial={false}>
               <motion.p
                 key={media.lyricLine}
-                initial={{ opacity: 0, y: 4 }}
+                initial={{ opacity: 0.35, y: 3 }}
                 animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.2, ease: 'easeOut' }}
-                className="truncate text-[11px] font-medium tracking-[0.01em] text-zinc-100/95"
+                exit={{ opacity: 0, y: -3 }}
+                transition={{ duration: 0.14, ease: 'easeOut' }}
+                className="truncate text-[11px] font-medium tracking-[0.01em] text-white/95"
+                style={{ textShadow: '0 1px 3px rgba(0, 0, 0, 0.65)' }}
               >
                 {media.lyricLine}
               </motion.p>
@@ -255,38 +256,66 @@ export function MediaPanel() {
         </div>
       )}
 
-      {/* Scrubbable Progress Bar */}
+      {/* Scrubbable Progress Bar (or soft breathing/flowing indicator when duration <= 0) */}
       <div className="relative mt-1.5 flex items-center gap-2">
         <span className="font-mono-num w-8 text-right text-[10px] text-zinc-400">
           {formatDuration(media.positionSec)}
         </span>
         <div
           ref={barRef}
-          onClick={handleSeekClick}
-          role="slider"
+          onClick={hasDuration ? handleSeekClick : undefined}
+          role={hasDuration ? 'slider' : undefined}
           aria-label="播放进度"
-          aria-valuemin={0}
-          aria-valuemax={Math.round(media.durationSec)}
-          aria-valuenow={Math.round(media.positionSec)}
-          tabIndex={0}
-          className="group relative flex h-3.5 flex-1 cursor-pointer items-center"
+          aria-valuemin={hasDuration ? 0 : undefined}
+          aria-valuemax={hasDuration ? Math.round(media.durationSec) : undefined}
+          aria-valuenow={hasDuration ? Math.round(media.positionSec) : undefined}
+          aria-disabled={!hasDuration}
+          tabIndex={hasDuration ? 0 : -1}
+          className={`group relative flex h-3.5 flex-1 items-center ${
+            hasDuration ? 'cursor-pointer' : 'cursor-default'
+          }`}
         >
-          <div className="h-[3.5px] w-full overflow-hidden rounded-full bg-white/12 transition-[height] group-hover:h-[5px]">
-            <div
-              className="h-full rounded-full transition-[width] duration-200"
-              style={{
-                width: `${progressRatio * 100}%`,
-                backgroundColor: accent,
-              }}
-            />
+          <div
+            className={`h-[3.5px] w-full overflow-hidden rounded-full bg-white/12 ${
+              hasDuration ? 'transition-[height] group-hover:h-[5px]' : ''
+            }`}
+          >
+            {hasDuration ? (
+              <div
+                className="h-full rounded-full transition-[width] duration-200"
+                style={{
+                  width: `${progressRatio * 100}%`,
+                  backgroundColor: accent,
+                }}
+              />
+            ) : (
+              <motion.div
+                className="h-full w-[42%] rounded-full"
+                style={{
+                  background: `linear-gradient(90deg, transparent 0%, ${accent} 50%, transparent 100%)`,
+                }}
+                animate={
+                  media.isPlaying
+                    ? { x: ['-100%', '240%'], opacity: [0.45, 0.88, 0.45] }
+                    : { x: '69%', opacity: [0.25, 0.52, 0.25] }
+                }
+                transition={{
+                  duration: media.isPlaying ? 2.0 : 2.6,
+                  repeat: Infinity,
+                  ease: 'easeInOut',
+                }}
+              />
+            )}
           </div>
-          <span
-            className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-white opacity-0 shadow transition-opacity group-hover:opacity-100"
-            style={{ left: `${progressRatio * 100}%` }}
-          />
+          {hasDuration && (
+            <span
+              className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 rounded-full bg-white opacity-0 shadow transition-opacity group-hover:opacity-100"
+              style={{ left: `${progressRatio * 100}%` }}
+            />
+          )}
         </div>
         <span className="font-mono-num w-8 text-[10px] text-zinc-500">
-          {formatDuration(media.durationSec)}
+          {hasDuration ? formatDuration(media.durationSec) : '--:--'}
         </span>
       </div>
 

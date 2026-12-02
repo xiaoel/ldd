@@ -203,7 +203,8 @@ impl Storage {
                 track_key TEXT PRIMARY KEY,
                 lrc_text TEXT NOT NULL,
                 source TEXT NOT NULL,
-                fetched_at INTEGER NOT NULL
+                fetched_at INTEGER NOT NULL,
+                duration_sec REAL NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS memos (
@@ -238,6 +239,37 @@ impl Storage {
             ",
         )
         .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
+
+        Self::ensure_lyrics_cache_duration_column(&conn)?;
+        Ok(())
+    }
+
+    fn ensure_lyrics_cache_duration_column(conn: &Connection) -> Result<(), String> {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(lyrics_cache)")
+            .map_err(|e| format!("Failed to inspect lyrics_cache columns: {e}"))?;
+        let col_names = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("Failed to read lyrics_cache columns: {e}"))?;
+
+        let mut has_duration = false;
+        for name in col_names {
+            if name
+                .map_err(|e| format!("Failed to decode lyrics_cache column name: {e}"))?
+                .eq_ignore_ascii_case("duration_sec")
+            {
+                has_duration = true;
+                break;
+            }
+        }
+
+        if !has_duration {
+            conn.execute(
+                "ALTER TABLE lyrics_cache ADD COLUMN duration_sec REAL NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("Failed to migrate lyrics_cache duration_sec: {e}"))?;
+        }
         Ok(())
     }
 
@@ -1128,15 +1160,18 @@ impl Storage {
     // Lyrics Cache Persistence
     // ------------------------------------------------------------------------
 
-    pub fn get_cached_lyrics(&self, track_key: &str) -> Result<Option<(String, String, i64)>, String> {
+    pub fn get_cached_lyrics(
+        &self,
+        track_key: &str,
+    ) -> Result<Option<(String, String, i64, f64)>, String> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| "Database lock poisoned".to_string())?;
         conn.query_row(
-            "SELECT lrc_text, source, fetched_at FROM lyrics_cache WHERE track_key = ?1",
+            "SELECT lrc_text, source, fetched_at, duration_sec FROM lyrics_cache WHERE track_key = ?1",
             params![track_key],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()
         .map_err(|e| format!("Failed to query lyrics cache: {e}"))
@@ -1148,19 +1183,29 @@ impl Storage {
         lrc_text: &str,
         source: &str,
         fetched_at: i64,
+        duration_sec: f64,
     ) -> Result<(), String> {
+        let safe_duration = if duration_sec.is_finite() && duration_sec > 0.0 {
+            duration_sec
+        } else {
+            0.0
+        };
         let conn = self
             .conn
             .lock()
             .map_err(|_| "Database lock poisoned".to_string())?;
         conn.execute(
-            "INSERT INTO lyrics_cache (track_key, lrc_text, source, fetched_at)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO lyrics_cache (track_key, lrc_text, source, fetched_at, duration_sec)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(track_key) DO UPDATE SET
                lrc_text = excluded.lrc_text,
                source = excluded.source,
-               fetched_at = excluded.fetched_at",
-            params![track_key, lrc_text, source, fetched_at],
+               fetched_at = excluded.fetched_at,
+               duration_sec = CASE
+                 WHEN excluded.duration_sec > 0 THEN excluded.duration_sec
+                 ELSE lyrics_cache.duration_sec
+               END",
+            params![track_key, lrc_text, source, fetched_at, safe_duration],
         )
         .map_err(|e| format!("Failed to save lyrics cache: {e}"))?;
         Ok(())
@@ -1477,5 +1522,50 @@ impl Storage {
         conn.execute("DELETE FROM meeting_notes WHERE id = ?1", params![id])
             .map_err(|e| format!("Failed to delete meeting note: {e}"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lyrics_cache_migrates_legacy_table_to_add_duration_sec() {
+        let dir = std::env::temp_dir().join(format!("island_storage_mig_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("island.db");
+
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE lyrics_cache (
+                    track_key TEXT PRIMARY KEY,
+                    lrc_text TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    fetched_at INTEGER NOT NULL
+                );
+                INSERT INTO lyrics_cache (track_key, lrc_text, source, fetched_at)
+                VALUES ('song||artist', '[00:05.00]hello', 'netease', 1000);",
+            )
+            .unwrap();
+        }
+
+        let storage = Storage::open(dir.clone()).unwrap();
+        let cached = storage
+            .get_cached_lyrics("song||artist")
+            .unwrap()
+            .expect("legacy row should remain readable after migration");
+        assert_eq!(cached.0, "[00:05.00]hello");
+        assert_eq!(cached.1, "netease");
+        assert!((cached.3 - 0.0).abs() < 1e-6);
+
+        storage
+            .upsert_cached_lyrics("song||artist", "[00:05.00]hello", "netease", 2000, 245.5)
+            .unwrap();
+        let updated = storage.get_cached_lyrics("song||artist").unwrap().unwrap();
+        assert!((updated.3 - 245.5).abs() < 1e-6);
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

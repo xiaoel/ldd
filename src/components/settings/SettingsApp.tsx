@@ -67,6 +67,11 @@ import {
 } from '@/stores/calendar-store';
 import { copyToClipboard, formatBytes } from '@/lib/format';
 import {
+  OFFLINE_STT_MODELS,
+  getOfflineSttModelMeta,
+  type OfflineSttModelId,
+} from '@/lib/stt-models';
+import {
   DEFAULT_GUARD_SETTINGS,
   DEFAULT_STT_SETTINGS,
   emitBridgeEvent,
@@ -279,6 +284,9 @@ export function SettingsApp() {
 
   // STT local form drafts
   const sttSettings = settings.stt ?? DEFAULT_STT_SETTINGS;
+  const selectedOfflineModelMeta = getOfflineSttModelMeta(sttSettings.localModelId);
+  const selectedOfflineModelId = selectedOfflineModelMeta.id;
+  const activeOfflineSizeMb = offlineModel?.sizeMb || selectedOfflineModelMeta.sizeMb;
   const [sttCloudBaseUrl, setSttCloudBaseUrl] = useState(sttSettings.cloudBaseUrl);
   const [sttCloudModel, setSttCloudModel] = useState(sttSettings.cloudModel || 'whisper-1');
   const [sttLanguage, setSttLanguage] = useState(sttSettings.language || 'zh');
@@ -769,10 +777,25 @@ export function SettingsApp() {
     }
   };
 
+  const handleSelectOfflineModel = async (modelId: OfflineSttModelId) => {
+    if (modelId === selectedOfflineModelId || offlineModel?.downloading) return;
+    try {
+      await updateSettings({ stt: { localModelId: modelId } });
+      await loadOfflineModelStatus();
+      const meta = getOfflineSttModelMeta(modelId);
+      showToast(`已切换离线模型为 ${meta.label}（~${meta.sizeMb}MB）`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '切换失败');
+      showToast(`切换离线模型失败：${msg}`, true);
+    }
+  };
+
   const handleDownloadOfflineModel = async () => {
     try {
       await downloadOfflineModel();
-      showToast('已开始下载本地离线语音模型（~150MB）');
+      showToast(
+        `已开始下载 ${selectedOfflineModelMeta.label} 离线语音模型（~${selectedOfflineModelMeta.sizeMb}MB）`,
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err || '下载启动失败');
       showToast(`启动离线模型下载失败：${msg}`, true);
@@ -1205,7 +1228,7 @@ export function SettingsApp() {
                 IslandAI
               </h1>
               <p className="font-mono-num text-[10px] text-zinc-500">
-                v{updaterInfo?.currentVersion ?? '1.0.4'} · {isTauriRuntime() ? 'Native' : 'Preview'}
+                v{updaterInfo?.currentVersion ?? '1.0.5'} · {isTauriRuntime() ? 'Native' : 'Preview'}
               </p>
             </div>
           </div>
@@ -1407,7 +1430,7 @@ export function SettingsApp() {
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSaveShortcuts()}
-                  className="cursor-pointer rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                  className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
                 >
                   应用快捷键
                 </button>
@@ -1452,12 +1475,12 @@ export function SettingsApp() {
                     <Download className="h-4 w-4 text-sky-300" />
                   </span>
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-[13.5px] font-semibold text-zinc-100">
                         软件更新（GitHub 一键更新）
                       </span>
-                      <span className="font-mono-num rounded-full bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-zinc-300 ring-1 ring-white/[0.08]">
-                        当前 v{updaterInfo?.currentVersion ?? '1.0.4'}
+                      <span className="font-mono-num shrink-0 whitespace-nowrap rounded-full bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-zinc-300 ring-1 ring-white/[0.08]">
+                        当前 v{updaterInfo?.currentVersion ?? '1.0.5'}
                       </span>
                     </div>
                     <p className="mt-0.5 text-[11.5px] text-zinc-400">
@@ -1470,9 +1493,9 @@ export function SettingsApp() {
                   type="button"
                   disabled={updaterChecking || updaterInstalling}
                   onClick={() => void handleCheckUpdate()}
-                  className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-white/[0.08] px-3 py-1.5 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.15] disabled:opacity-45"
+                  className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-white/[0.08] px-3 py-1.5 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.15] disabled:opacity-45"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 ${updaterChecking ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${updaterChecking ? 'animate-spin' : ''}`} />
                   <span>{updaterChecking ? '检查中...' : '检查更新'}</span>
                 </button>
               </div>
@@ -1483,7 +1506,7 @@ export function SettingsApp() {
                   updaterProgress.status === 'up_to_date') && (
                   <div className="flex items-center gap-2 rounded-xl bg-emerald-500/[0.08] px-3.5 py-2.5 text-[12px] font-medium text-emerald-300 ring-1 ring-emerald-400/25">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>当前已是最新版本（v{updaterInfo?.currentVersion ?? '1.0.4'}）</span>
+                    <span>当前已是最新版本（v{updaterInfo?.currentVersion ?? '1.0.5'}）</span>
                   </div>
                 )}
 
@@ -1492,7 +1515,7 @@ export function SettingsApp() {
                 <div className="space-y-3 rounded-xl bg-sky-500/[0.06] p-4 ring-1 ring-sky-400/25">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="rounded-full bg-sky-400/20 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-sky-200 ring-1 ring-sky-400/35">
+                      <span className="shrink-0 whitespace-nowrap rounded-full bg-sky-400/20 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-sky-200 ring-1 ring-sky-400/35">
                         新版本 v{updaterInfo.latestVersion}
                       </span>
                       <span className="text-[12.5px] font-semibold text-zinc-100">
@@ -1567,7 +1590,7 @@ export function SettingsApp() {
                       type="button"
                       disabled={updaterInstalling}
                       onClick={() => void handleInstallUpdate()}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sky-400 px-4 py-2 text-[12px] font-semibold text-zinc-950 shadow-sm transition hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-55"
+                      className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-400 px-4 py-2 text-[12px] font-semibold text-zinc-950 shadow-sm transition hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-55"
                     >
                       {updaterInstalling ? (
                         <>
@@ -1615,7 +1638,7 @@ export function SettingsApp() {
                 <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-zinc-50">
                   隐形提词器 & 赛博打工搭子
                 </h2>
-                <span className="font-mono-num rounded-lg bg-white/[0.06] px-2.5 py-1 text-[11px] text-zinc-300 ring-1 ring-white/[0.08]">
+                <span className="font-mono-num shrink-0 whitespace-nowrap rounded-lg bg-white/[0.06] px-2.5 py-1 text-[11px] text-zinc-300 ring-1 ring-white/[0.08]">
                   提词快捷键：{settings.teleprompterShortcut || 'Alt+Shift+T'}
                 </span>
               </div>
@@ -1625,15 +1648,15 @@ export function SettingsApp() {
             </div>
 
             <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-[13.5px] font-semibold text-zinc-100">赛博打工搭子形象</h3>
                   <p className="mt-0.5 text-[11.5px] text-zinc-400">
                     实时联动听歌节拍、Agent 搬砖、心流打字、久坐喝水与摸头彩蛋
                   </p>
                 </div>
-                <div className="flex items-center gap-2 text-[11px] text-zinc-400">
-                  <span className="font-mono-num rounded-full bg-white/[0.05] px-2.5 py-0.5 ring-1 ring-white/[0.07]">
+                <div className="flex shrink-0 items-center gap-2 text-[11px] text-zinc-400">
+                  <span className="font-mono-num shrink-0 whitespace-nowrap rounded-full bg-white/[0.05] px-2.5 py-0.5 ring-1 ring-white/[0.07]">
                     本次连续用机 {continuousActiveMins} min
                   </span>
                   {hydrateSuggested && (
@@ -1643,9 +1666,9 @@ export function SettingsApp() {
                         void acknowledgeHydrate();
                         showToast('已打卡喝水，重新开始久坐计时');
                       }}
-                      className="flex cursor-pointer items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-medium text-sky-200 ring-1 ring-sky-400/35 hover:bg-sky-500/30"
+                      className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-medium text-sky-200 ring-1 ring-sky-400/35 hover:bg-sky-500/30"
                     >
-                      <Droplets className="h-3 w-3" />
+                      <Droplets className="h-3 w-3 shrink-0" />
                       <span>重置喝水</span>
                     </button>
                   )}
@@ -1797,7 +1820,7 @@ export function SettingsApp() {
                   type="button"
                   disabled={savingScript}
                   onClick={() => void handleSaveTeleprompterScript()}
-                  className="cursor-pointer rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[12px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                  className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[12px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
                 >
                   保存稿件
                 </button>
@@ -1890,7 +1913,7 @@ export function SettingsApp() {
                   />
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 items-center gap-2">
                   <button
                     type="button"
                     disabled={
@@ -1901,7 +1924,7 @@ export function SettingsApp() {
                     onClick={() =>
                       void useCalendarStore.getState().refresh().catch(() => {})
                     }
-                    className="cursor-pointer rounded-xl bg-white/[0.08] px-3.5 py-2 text-[12px] font-medium text-zinc-200 ring-1 ring-white/10 transition hover:bg-white/[0.14] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-white/[0.08] px-3.5 py-2 text-[12px] font-medium text-zinc-200 ring-1 ring-white/10 transition hover:bg-white/[0.14] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {calendarLoading ? '刷新中…' : '立即刷新'}
                   </button>
@@ -1909,7 +1932,7 @@ export function SettingsApp() {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleSaveCalendar()}
-                    className="cursor-pointer rounded-xl bg-zinc-100 px-4 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-zinc-100 px-4 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
                   >
                     保存并刷新
                   </button>
@@ -1955,7 +1978,7 @@ export function SettingsApp() {
                           .getState()
                           .openJoin(calendarEvent.joinUrl as string)
                       }
-                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sky-500/15 px-3 py-1.5 text-[11.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
+                      className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-500/15 px-3 py-1.5 text-[11.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
                     >
                       入会
                     </button>
@@ -1987,29 +2010,29 @@ export function SettingsApp() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-1 rounded-xl bg-white/[0.05] p-1 ring-1 ring-white/[0.08]">
+              <div className="flex shrink-0 items-center gap-1 rounded-xl bg-white/[0.05] p-1 ring-1 ring-white/[0.08]">
                 <button
                   type="button"
                   onClick={() => setStudioSubTab('skills')}
-                  className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition ${
+                  className={`flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-medium transition ${
                     studioSubTab === 'skills'
                       ? 'bg-zinc-100 text-zinc-950'
                       : 'text-zinc-400 hover:text-zinc-100'
                   }`}
                 >
-                  <WandSparkles className="h-3.5 w-3.5" />
+                  <WandSparkles className="h-3.5 w-3.5 shrink-0" />
                   <span>Skill 配方工坊</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setStudioSubTab('report')}
-                  className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition ${
+                  className={`flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-[12px] font-medium transition ${
                     studioSubTab === 'report'
                       ? 'bg-zinc-100 text-zinc-950'
                       : 'text-zinc-400 hover:text-zinc-100'
                   }`}
                 >
-                  <BarChart3 className="h-3.5 w-3.5" />
+                  <BarChart3 className="h-3.5 w-3.5 shrink-0" />
                   <span>今日算力战报</span>
                 </button>
               </div>
@@ -2116,9 +2139,9 @@ export function SettingsApp() {
                 <button
                   type="button"
                   onClick={handleAddUrgentKeyword}
-                  className="flex cursor-pointer items-center gap-1 rounded-xl bg-white/[0.1] px-3.5 py-2 text-[12px] font-medium text-zinc-100 ring-1 ring-white/10 hover:bg-white/[0.16]"
+                  className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-xl bg-white/[0.1] px-3.5 py-2 text-[12px] font-medium text-zinc-100 ring-1 ring-white/10 hover:bg-white/[0.16]"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
                   <span>添加</span>
                 </button>
               </div>
@@ -2167,9 +2190,9 @@ export function SettingsApp() {
                 <button
                   type="button"
                   onClick={handleAddMutedSource}
-                  className="flex cursor-pointer items-center gap-1 rounded-xl bg-white/[0.08] px-3.5 py-2 text-[12px] font-medium text-zinc-200 ring-1 ring-white/10 hover:bg-white/[0.15]"
+                  className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-xl bg-white/[0.08] px-3.5 py-2 text-[12px] font-medium text-zinc-200 ring-1 ring-white/10 hover:bg-white/[0.15]"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
                   <span>添加静音源</span>
                 </button>
               </div>
@@ -2189,16 +2212,16 @@ export function SettingsApp() {
                 <button
                   type="button"
                   onClick={() => void handleCopyWebhook()}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-white"
+                  className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-white"
                 >
                   {copiedWebhook ? (
                     <>
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                       <span>已复制</span>
                     </>
                   ) : (
                     <>
-                      <Copy className="h-3.5 w-3.5" />
+                      <Copy className="h-3.5 w-3.5 shrink-0" />
                       <span>复制 curl 模板</span>
                     </>
                   )}
@@ -2286,7 +2309,7 @@ export function SettingsApp() {
                   type="button"
                   disabled={saving}
                   onClick={() => void handleSaveLlm()}
-                  className="cursor-pointer rounded-xl bg-zinc-100 px-4 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-white active:scale-97 disabled:opacity-50"
+                  className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-zinc-100 px-4 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-white active:scale-97 disabled:opacity-50"
                 >
                   保存模型配置
                 </button>
@@ -2297,19 +2320,19 @@ export function SettingsApp() {
             <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Lock className="h-4 w-4 text-zinc-300" />
+                  <Lock className="h-4 w-4 shrink-0 text-zinc-300" />
                   <span className="text-[13px] font-semibold text-zinc-100">
                     API Key（系统钥匙串加密托管）
                   </span>
                 </div>
 
                 {settings.llm.hasApiKey ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-400/30">
-                    <Check className="h-3 w-3" />
+                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-400/30">
+                    <Check className="h-3 w-3 shrink-0" />
                     已安全存入系统钥匙串
                   </span>
                 ) : (
-                  <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[11px] text-zinc-400 ring-1 ring-white/[0.08]">
+                  <span className="shrink-0 whitespace-nowrap rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[11px] text-zinc-400 ring-1 ring-white/[0.08]">
                     尚未配置密钥
                   </span>
                 )}
@@ -2330,13 +2353,13 @@ export function SettingsApp() {
                       ? '输入新 Key 以覆盖当前钥匙串凭证...'
                       : 'sk-...'
                   }
-                  className="flex-1 rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12.5px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                  className="min-w-0 flex-1 rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12.5px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
                 />
                 <button
                   type="button"
                   disabled={saving || !apiKeyInput.trim()}
                   onClick={() => void handleSaveApiKey()}
-                  className="cursor-pointer rounded-xl bg-white/[0.12] px-4 py-2 text-[12px] font-medium text-zinc-100 ring-1 ring-white/12 transition hover:bg-white/[0.18] disabled:opacity-40"
+                  className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-white/[0.12] px-4 py-2 text-[12px] font-medium text-zinc-100 ring-1 ring-white/12 transition hover:bg-white/[0.18] disabled:opacity-40"
                 >
                   加密保存
                 </button>
@@ -2345,7 +2368,7 @@ export function SettingsApp() {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleClearApiKey()}
-                    className="cursor-pointer rounded-xl px-3 py-2 text-[12px] text-zinc-400 transition hover:bg-red-500/15 hover:text-red-300"
+                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl px-3 py-2 text-[12px] text-zinc-400 transition hover:bg-red-500/15 hover:text-red-300"
                   >
                     清除
                   </button>
@@ -2357,12 +2380,12 @@ export function SettingsApp() {
             <div className="space-y-4 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Mic className="h-4 w-4 text-emerald-300" />
+                  <Mic className="h-4 w-4 shrink-0 text-emerald-300" />
                   <span className="text-[13.5px] font-semibold text-zinc-100">
                     语音转写与离线模型 (STT)
                   </span>
                 </div>
-                <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[10.5px] text-zinc-300 ring-1 ring-white/[0.08]">
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[10.5px] text-zinc-300 ring-1 ring-white/[0.08]">
                   会议纪要双引擎
                 </span>
               </div>
@@ -2375,26 +2398,26 @@ export function SettingsApp() {
                     <button
                       type="button"
                       onClick={() => void handleUpdateSttMode('cloud')}
-                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                      className={`flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-lg py-1.5 text-[11.5px] font-medium transition ${
                         sttSettings.mode === 'cloud'
                           ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35'
                           : 'text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
-                      <Cloud className="h-3.5 w-3.5" />
+                      <Cloud className="h-3.5 w-3.5 shrink-0" />
                       <span>云端 Whisper</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleUpdateSttMode('local')}
-                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                      className={`flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-lg py-1.5 text-[11.5px] font-medium transition ${
                         sttSettings.mode === 'local'
                           ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/35'
                           : 'text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
-                      <Cpu className="h-3.5 w-3.5" />
-                      <span>本地离线 ~150MB</span>
+                      <Cpu className="h-3.5 w-3.5 shrink-0" />
+                      <span>本地离线 ~{activeOfflineSizeMb}MB</span>
                     </button>
                   </div>
                 </div>
@@ -2405,25 +2428,25 @@ export function SettingsApp() {
                     <button
                       type="button"
                       onClick={() => void handleUpdateSttAudioSource('system_and_mic')}
-                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                      className={`flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-lg py-1.5 text-[11.5px] font-medium transition ${
                         sttSettings.audioSource === 'system_and_mic'
                           ? 'bg-white/[0.14] text-zinc-100 ring-1 ring-white/15'
                           : 'text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
-                      <Volume2 className="h-3.5 w-3.5" />
+                      <Volume2 className="h-3.5 w-3.5 shrink-0" />
                       <span>系统声 + 麦</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => void handleUpdateSttAudioSource('mic_only')}
-                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                      className={`flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-lg py-1.5 text-[11.5px] font-medium transition ${
                         sttSettings.audioSource === 'mic_only'
                           ? 'bg-white/[0.14] text-zinc-100 ring-1 ring-white/15'
                           : 'text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
-                      <Mic className="h-3.5 w-3.5" />
+                      <Mic className="h-3.5 w-3.5 shrink-0" />
                       <span>仅麦克风</span>
                     </button>
                   </div>
@@ -2474,23 +2497,23 @@ export function SettingsApp() {
                     type="button"
                     disabled={saving}
                     onClick={() => void handleSaveSttCloudConfig()}
-                    className="cursor-pointer rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
                   >
                     保存 STT 参数
                   </button>
                 </div>
 
                 <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[11.5px] font-medium text-zinc-300">
                       独立 STT API Key（选填）
                     </span>
                     {sttSettings.hasCloudApiKey ? (
-                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-400/30">
+                      <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-400/30">
                         已独立加密存储
                       </span>
                     ) : (
-                      <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-zinc-400">
+                      <span className="shrink-0 whitespace-nowrap rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-zinc-400">
                         留空时自动复用 LLM Key
                       </span>
                     )}
@@ -2506,13 +2529,13 @@ export function SettingsApp() {
                           ? '输入新 STT Key 以覆盖...'
                           : '留空则自动复用上方 LLM API Key'
                       }
-                      className="flex-1 rounded-xl bg-black/50 px-3 py-1.5 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                      className="min-w-0 flex-1 rounded-xl bg-black/50 px-3 py-1.5 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
                     />
                     <button
                       type="button"
                       disabled={saving || !sttApiKeyInput.trim()}
                       onClick={() => void handleSaveSttApiKey()}
-                      className="cursor-pointer rounded-xl bg-white/[0.12] px-3.5 py-1.5 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/12 transition hover:bg-white/[0.18] disabled:opacity-40"
+                      className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-white/[0.12] px-3.5 py-1.5 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/12 transition hover:bg-white/[0.18] disabled:opacity-40"
                     >
                       保存密钥
                     </button>
@@ -2521,7 +2544,7 @@ export function SettingsApp() {
                         type="button"
                         disabled={saving}
                         onClick={() => void handleClearSttApiKey()}
-                        className="cursor-pointer rounded-xl px-2.5 py-1.5 text-[11.5px] text-zinc-400 transition hover:bg-red-500/15 hover:text-red-300"
+                        className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl px-2.5 py-1.5 text-[11.5px] text-zinc-400 transition hover:bg-red-500/15 hover:text-red-300"
                       >
                         清除
                       </button>
@@ -2530,16 +2553,70 @@ export function SettingsApp() {
                 </div>
               </div>
 
-              {/* Local Offline Model Management Sub-Card */}
-              <div className="space-y-2.5 rounded-xl bg-emerald-500/[0.05] p-3.5 ring-1 ring-emerald-400/20">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
+              {/* Local Offline Model 3-Tier Selector & Management Sub-Card */}
+              <div className="space-y-3 rounded-xl bg-emerald-500/[0.05] p-3.5 ring-1 ring-emerald-400/20">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-zinc-200">
+                    离线 Whisper 模型档位（按需下载）
+                  </span>
+                  <span className="text-[10.5px] text-zinc-400">
+                    中文会议推荐 Base 或 Small 以降低同音字误识别
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {OFFLINE_STT_MODELS.map((model) => {
+                    const active = selectedOfflineModelId === model.id;
+                    return (
+                      <button
+                        key={model.id}
+                        type="button"
+                        disabled={saving || Boolean(offlineModel?.downloading)}
+                        onClick={() => void handleSelectOfflineModel(model.id)}
+                        className={`flex cursor-pointer flex-col justify-between rounded-xl p-2.5 text-left ring-1 transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                          active
+                            ? 'bg-emerald-500/15 ring-emerald-400/45'
+                            : 'bg-black/35 ring-white/[0.08] hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-[12px] font-semibold text-zinc-100">
+                              {model.label}
+                            </span>
+                            <span className="font-mono-num shrink-0 whitespace-nowrap rounded-full bg-white/[0.08] px-1.5 py-0.5 text-[9.5px] text-zinc-300">
+                              ~{model.sizeMb}MB
+                            </span>
+                          </div>
+                          <span
+                            className={`mt-1 inline-block whitespace-nowrap rounded-full px-1.5 py-0.5 text-[9.5px] font-medium ${
+                              active
+                                ? 'bg-emerald-400/20 text-emerald-200'
+                                : 'bg-white/[0.06] text-zinc-400'
+                            }`}
+                          >
+                            {model.badge}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-[10.5px] leading-snug text-zinc-400">
+                          {model.summary}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-[12.5px] font-semibold text-zinc-100">
-                        {offlineModel?.name ?? 'Whisper Tiny（多语言离线语音模型，约 151MB）'}
+                      <span
+                        title={offlineModel?.name ?? selectedOfflineModelMeta.mockFullName}
+                        className="min-w-0 truncate text-[12.5px] font-semibold text-zinc-100"
+                      >
+                        {offlineModel?.name ?? selectedOfflineModelMeta.mockFullName}
                       </span>
-                      <span className="font-mono-num rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] text-zinc-300">
-                        ~{offlineModel?.sizeMb ?? 151} MB
+                      <span className="font-mono-num shrink-0 whitespace-nowrap rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] text-zinc-300">
+                        ~{activeOfflineSizeMb} MB
                       </span>
                     </div>
                     <p className="mt-0.5 text-[11px] text-zinc-400">
@@ -2548,21 +2625,27 @@ export function SettingsApp() {
                   </div>
 
                   {offlineModel?.installed ? (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/18 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-300 ring-1 ring-emerald-400/35">
-                      <Check className="h-3 w-3" />
+                    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/18 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-300 ring-1 ring-emerald-400/35">
+                      <Check className="h-3 w-3 shrink-0" />
                       已安装
                     </span>
                   ) : offlineModel?.downloading ? (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/18 px-2.5 py-0.5 text-[10.5px] font-medium text-sky-300 ring-1 ring-sky-400/35">
-                      <Loader2 className="h-3 w-3 animate-spin" />
+                    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-sky-500/18 px-2.5 py-0.5 text-[10.5px] font-medium text-sky-300 ring-1 ring-sky-400/35">
+                      <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
                       下载中
                     </span>
                   ) : (
-                    <span className="shrink-0 rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[10.5px] text-zinc-400">
+                    <span className="shrink-0 whitespace-nowrap rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[10.5px] text-zinc-400">
                       未下载
                     </span>
                   )}
                 </div>
+
+                {selectedOfflineModelId === 'whisper-tiny' && (
+                  <p className="rounded-lg bg-amber-500/[0.08] px-2.5 py-1.5 text-[10.5px] text-amber-200/90 ring-1 ring-amber-400/20">
+                    提示：当前选中 Tiny（~151MB），适合英文或快速草稿；若主要用于中文会议，建议切换至 Base（~290MB）或 Small（~967MB）提升中文识别准确率。
+                  </p>
+                )}
 
                 {offlineModel?.downloading && (
                   <div className="space-y-1">
@@ -2580,7 +2663,7 @@ export function SettingsApp() {
                         {Math.round(offlineModel.progress)}% ·{' '}
                         {formatBytes(offlineModel.downloadedBytes)} /{' '}
                         {formatBytes(
-                          offlineModel.totalBytes || (offlineModel.sizeMb || 151) * 1024 * 1024,
+                          offlineModel.totalBytes || activeOfflineSizeMb * 1024 * 1024,
                         )}
                       </span>
                     </div>
@@ -2604,9 +2687,9 @@ export function SettingsApp() {
                     <button
                       type="button"
                       onClick={() => void handleDeleteOfflineModel()}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-red-500/15 px-3 py-1.5 text-[11.5px] font-medium text-red-200 ring-1 ring-red-400/25 transition hover:bg-red-500/25"
+                      className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-red-500/15 px-3 py-1.5 text-[11.5px] font-medium text-red-200 ring-1 ring-red-400/25 transition hover:bg-red-500/25"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3.5 w-3.5 shrink-0" />
                       <span>删除释放空间</span>
                     </button>
                   ) : (
@@ -2614,17 +2697,17 @@ export function SettingsApp() {
                       type="button"
                       disabled={Boolean(offlineModel?.downloading)}
                       onClick={() => void handleDownloadOfflineModel()}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-400 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-400 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {offlineModel?.downloading ? (
                         <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                           <span>下载中 ({Math.round(offlineModel.progress)}%)</span>
                         </>
                       ) : (
                         <>
-                          <Download className="h-3.5 w-3.5" />
-                          <span>一键下载离线模型 (~{offlineModel?.sizeMb ?? 151}MB)</span>
+                          <Download className="h-3.5 w-3.5 shrink-0" />
+                          <span>一键下载离线模型 (~{activeOfflineSizeMb}MB)</span>
                         </>
                       )}
                     </button>
@@ -2636,14 +2719,14 @@ export function SettingsApp() {
             {/* Local MCP Server Card */}
             <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
               <div className="flex items-center justify-between gap-2">
-                <div className="space-y-0.5">
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex items-center gap-2">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="text-[13.5px] font-semibold text-zinc-100">
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="truncate text-[13.5px] font-semibold text-zinc-100">
                       本地 MCP Server（Claude Code / Cursor 桥接）
                     </span>
                   </div>
-                  <div className="font-mono-num text-[11px] text-zinc-400">
+                  <div className="truncate font-mono-num text-[11px] text-zinc-400">
                     {mcpInfo?.endpointUrl ?? `http://127.0.0.1:${mcpInfo?.port ?? settings.mcpPort}/mcp`}
                   </div>
                 </div>
@@ -2651,16 +2734,16 @@ export function SettingsApp() {
                 <button
                   type="button"
                   onClick={() => void handleCopyMcp()}
-                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-white active:scale-97"
+                  className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-zinc-100 px-3.5 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-white active:scale-97"
                 >
                   {copiedMcp ? (
                     <>
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                       <span>已复制 JSON</span>
                     </>
                   ) : (
                     <>
-                      <Copy className="h-3.5 w-3.5" />
+                      <Copy className="h-3.5 w-3.5 shrink-0" />
                       <span>一键复制 MCP 配置</span>
                     </>
                   )}
@@ -2708,21 +2791,21 @@ export function SettingsApp() {
               <button
                 type="button"
                 onClick={() => void handleResetDemo()}
-                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-white/[0.07] px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 ring-1 ring-white/10 transition hover:bg-white/[0.13]"
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-white/[0.07] px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 ring-1 ring-white/10 transition hover:bg-white/[0.13]"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                <RotateCcw className="h-3.5 w-3.5 shrink-0" />
                 <span>重置状态</span>
               </button>
             </div>
 
             {/* v1.0 Notification Guard Demos */}
             <div className="rounded-2xl bg-[#16130E] p-4 ring-1 ring-amber-400/25">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-50">
-                  <Shield className="h-4 w-4 text-amber-300" />
-                  <span>v1.0 AI 消息降噪门卫演示（M13）</span>
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-zinc-50">
+                  <Shield className="h-4 w-4 shrink-0 text-amber-300" />
+                  <span className="truncate">v1.0 AI 消息降噪门卫演示（M13）</span>
                 </div>
-                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
                   P4 紧急横幅 · 折叠信箱
                 </span>
               </div>
@@ -2731,18 +2814,18 @@ export function SettingsApp() {
                 <button
                   type="button"
                   onClick={() => void triggerDemoFoldedMessages()}
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.09] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.16]"
+                  className="flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/[0.09] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.16]"
                 >
-                  <Inbox className="h-3.5 w-3.5 text-sky-300" />
+                  <Inbox className="h-3.5 w-3.5 shrink-0 text-sky-300" />
                   <span>投喂 3 条水群折叠消息</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void triggerDemoUrgentGuardAlert()}
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-amber-300"
+                  className="flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-400 px-3 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-amber-300"
                 >
-                  <ShieldAlert className="h-3.5 w-3.5" />
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                   <span>触发 1 条紧急透传告警（老板/故障）</span>
                 </button>
               </div>
@@ -2750,12 +2833,12 @@ export function SettingsApp() {
 
             {/* v0.5 Killer Feature Demos */}
             <div className="rounded-2xl bg-[#111518] p-4 ring-1 ring-emerald-400/20">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-50">
-                  <ScrollText className="h-4 w-4 text-emerald-400" />
-                  <span>v0.5 王炸体验演示（隐形提词器 & 赛博打工搭子）</span>
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-zinc-50">
+                  <ScrollText className="h-4 w-4 shrink-0 text-emerald-400" />
+                  <span className="truncate">v0.5 王炸体验演示（隐形提词器 & 赛博打工搭子）</span>
                 </div>
-                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
                   M06 · M07
                 </span>
               </div>
@@ -2764,45 +2847,45 @@ export function SettingsApp() {
                 <button
                   type="button"
                   onClick={() => void triggerDemoTeleprompter()}
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white"
+                  className="flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-zinc-100 px-3 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white"
                 >
-                  <ScrollText className="h-3.5 w-3.5" />
+                  <ScrollText className="h-3.5 w-3.5 shrink-0" />
                   <span>打开防录屏隐形提词器</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void triggerDemoMeetingPrompt()}
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 py-2 text-[11.5px] font-medium text-emerald-200 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/25"
+                  className="flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-500/15 px-3 py-2 text-[11.5px] font-medium text-emerald-200 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/25"
                 >
-                  <Video className="h-3.5 w-3.5" />
+                  <Video className="h-3.5 w-3.5 shrink-0" />
                   <span>模拟视频会议自动弹窗</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void triggerDemoFlow()}
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.14]"
+                  className="flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/[0.08] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.14]"
                 >
-                  <Flame className="h-3.5 w-3.5 text-amber-300" />
+                  <Flame className="h-3.5 w-3.5 shrink-0 text-amber-300" />
                   <span>模拟心流狂敲键盘 (Flow)</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void triggerDemoHydrate()}
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-500/15 px-3 py-2 text-[11.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
+                  className="flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-500/15 px-3 py-2 text-[11.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
                 >
-                  <Droplets className="h-3.5 w-3.5 text-sky-300" />
+                  <Droplets className="h-3.5 w-3.5 shrink-0 text-sky-300" />
                   <span>模拟久坐端水杯提醒 (Hydrate)</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void triggerDemoPet()}
-                  className="col-span-2 flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.06] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/[0.09] transition hover:bg-white/[0.12]"
+                  className="col-span-2 flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/[0.06] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/[0.09] transition hover:bg-white/[0.12]"
                 >
-                  <Heart className="h-3.5 w-3.5 text-rose-300" />
+                  <Heart className="h-3.5 w-3.5 shrink-0 text-rose-300" />
                   <span>摸头彩蛋互动（触发开心表情与俏皮冒泡）</span>
                 </button>
               </div>
@@ -2810,12 +2893,12 @@ export function SettingsApp() {
 
             {/* v0.5 Final Suite Demos (M08-M12) */}
             <div className="rounded-2xl bg-[#111319] p-4 ring-1 ring-sky-400/20">
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-50">
-                  <Sparkles className="h-4 w-4 text-sky-300" />
-                  <span>v0.5 全家桶联动演示（AI 闪念 / 上下文 / HUD / 剪贴板）</span>
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-zinc-50">
+                  <Sparkles className="h-4 w-4 shrink-0 text-sky-300" />
+                  <span className="truncate">v0.5 全家桶联动演示（AI 闪念 / 上下文 / HUD / 剪贴板）</span>
                 </div>
-                <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-300">
                   M08 · M12
                 </span>
               </div>
@@ -2824,27 +2907,27 @@ export function SettingsApp() {
                 <button
                   type="button"
                   onClick={() => void triggerDemoQuickAsk()}
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white"
+                  className="flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-zinc-100 px-3 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" />
                   <span>呼出全局 AI 闪念</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void triggerDemoSwitchContext()}
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-500/15 px-3 py-2 text-[11.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
+                  className="flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-sky-500/15 px-3 py-2 text-[11.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
                 >
-                  <Layers className="h-3.5 w-3.5" />
+                  <Layers className="h-3.5 w-3.5 shrink-0" />
                   <span>切换前台上下文 (Coding/设计/微信)</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void triggerDemoClipboardColor()}
-                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.14]"
+                  className="flex shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white/[0.08] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.14]"
                 >
-                  <Clipboard className="h-3.5 w-3.5 text-amber-300" />
+                  <Clipboard className="h-3.5 w-3.5 shrink-0 text-amber-300" />
                   <span>模拟写入新剪贴板色值</span>
                 </button>
 
@@ -2852,17 +2935,17 @@ export function SettingsApp() {
                   <button
                     type="button"
                     onClick={() => void triggerDemoHud()}
-                    className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-white/[0.07] px-2 py-2 text-[11px] font-medium text-zinc-200 ring-1 ring-white/[0.08] hover:bg-white/[0.14]"
+                    className="flex flex-1 shrink-0 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-white/[0.07] px-2 py-2 text-[11px] font-medium text-zinc-200 ring-1 ring-white/[0.08] hover:bg-white/[0.14]"
                   >
-                    <Volume2 className="h-3.5 w-3.5" />
+                    <Volume2 className="h-3.5 w-3.5 shrink-0" />
                     <span>音量 HUD</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void triggerDemoLowBatteryHud()}
-                    className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-red-500/15 px-2 py-2 text-[11px] font-medium text-red-200 ring-1 ring-red-400/25 hover:bg-red-500/25"
+                    className="flex flex-1 shrink-0 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-red-500/15 px-2 py-2 text-[11px] font-medium text-red-200 ring-1 ring-red-400/25 hover:bg-red-500/25"
                   >
-                    <BatteryLow className="h-3.5 w-3.5" />
+                    <BatteryLow className="h-3.5 w-3.5 shrink-0" />
                     <span>低电量 HUD</span>
                   </button>
                 </div>
@@ -2885,24 +2968,24 @@ export function SettingsApp() {
                   <button
                     type="button"
                     onClick={() => void triggerDemoMedia(0)}
-                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-950 hover:bg-white"
+                    className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg bg-zinc-100 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-950 hover:bg-white"
                   >
-                    <Play className="h-3 w-3 fill-current" />
+                    <Play className="h-3 w-3 shrink-0 fill-current" />
                     播放曲目 A
                   </button>
                   <button
                     type="button"
                     onClick={() => void triggerDemoMedia(1)}
-                    className="cursor-pointer rounded-lg bg-white/[0.08] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.14]"
+                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-white/[0.08] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.14]"
                   >
                     切到曲目 B
                   </button>
                   <button
                     type="button"
                     onClick={() => void stopDemoMedia()}
-                    className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200"
+                    className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-[11px] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200"
                   >
-                    <Square className="h-2.5 w-2.5 fill-current" />
+                    <Square className="h-2.5 w-2.5 shrink-0 fill-current" />
                     停止
                   </button>
                 </div>
@@ -2967,22 +3050,22 @@ export function SettingsApp() {
                   <button
                     type="button"
                     onClick={() => void triggerDemoDragWake(true)}
-                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-white/[0.1] px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 hover:bg-white/[0.16]"
+                    className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg bg-white/[0.1] px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 hover:bg-white/[0.16]"
                   >
-                    <Upload className="h-3 w-3" />
+                    <Upload className="h-3 w-3 shrink-0" />
                     唤醒磁吸区
                   </button>
                   <button
                     type="button"
                     onClick={() => void triggerDemoMagicDrop()}
-                    className="cursor-pointer rounded-lg bg-sky-400/20 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 ring-1 ring-sky-400/30 hover:bg-sky-400/30"
+                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-sky-400/20 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 ring-1 ring-sky-400/30 hover:bg-sky-400/30"
                   >
                     跑 AI 魔法槽
                   </button>
                   <button
                     type="button"
                     onClick={() => void triggerDemoShelfDrop()}
-                    className="cursor-pointer rounded-lg bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-white/[0.12]"
+                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-white/[0.12]"
                   >
                     入暂存架
                   </button>
@@ -2990,13 +3073,13 @@ export function SettingsApp() {
               </div>
             </div>
 
-            <div className="flex items-center justify-between rounded-2xl bg-[#121317] px-4 py-3 ring-1 ring-white/[0.08]">
+            <div className="flex items-center justify-between gap-2 rounded-2xl bg-[#121317] px-4 py-3 ring-1 ring-white/[0.08]">
               <span className="text-[12px] text-zinc-300">瞬态胶囊验证（自动消退）</span>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void triggerDemoNotify()}
-                  className="cursor-pointer rounded-lg bg-white/[0.07] px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.13]"
+                  className="shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-white/[0.07] px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.13]"
                 >
                   推送 3s 通知气泡
                 </button>

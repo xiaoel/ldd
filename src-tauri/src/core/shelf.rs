@@ -304,11 +304,65 @@ impl ShelfService {
 
     pub fn resolve_existing_paths(&self, ids: &[String]) -> Result<Vec<String>, String> {
         let items = self.storage.get_shelf_items_by_ids(ids)?;
-        let paths: Vec<String> = items
-            .into_iter()
-            .filter_map(|item| item.path)
-            .filter(|p| Path::new(p).exists())
-            .collect();
+        let mut paths = Vec::with_capacity(items.len());
+
+        for mut item in items {
+            if let Some(p) = item.path.as_ref().filter(|p| Path::new(p).exists()) {
+                paths.push(p.clone());
+                continue;
+            }
+
+            let is_text_like = item.path.is_none()
+                || matches!(item.kind, ShelfItemKind::Text | ShelfItemKind::Url);
+            if !is_text_like {
+                continue;
+            }
+
+            let Some(content) = item
+                .preview_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+
+            let raw_stem = sanitize_artifact_display_name(&item.name);
+            let stem = if raw_stem == "skill_output" {
+                "snippet"
+            } else {
+                raw_stem.as_str()
+            };
+            let short_id: String = item
+                .id
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(8)
+                .collect();
+            let suffix = if short_id.is_empty() {
+                Uuid::new_v4().simple().to_string()[..8].to_string()
+            } else {
+                short_id
+            };
+            let file_name = format!("{stem}_{suffix}.txt");
+            let file_path = self.storage.shelf_cache_dir().join(&file_name);
+
+            std::fs::write(&file_path, content.as_bytes()).map_err(|e| {
+                format!(
+                    "Failed to materialize shelf text item {}: {e}",
+                    file_path.display()
+                )
+            })?;
+
+            let path_str = file_path.to_string_lossy().to_string();
+            item.path = Some(path_str.clone());
+            item.size_bytes = content.len() as u64;
+            item.missing = None;
+            let _ = self.storage.insert_shelf_item(&item);
+            paths.push(path_str);
+        }
+
         if paths.is_empty() {
             return Err("No existing files found on disk for the selected shelf items".to_string());
         }
@@ -800,6 +854,70 @@ mod tests {
             .unwrap();
         assert!(item2.name.starts_with("Screenshot_"));
         assert!(item2.thumb_base64.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_existing_paths_materializes_text_and_url_items_without_disk_path() {
+        let dir = make_temp_dir("resolve_text");
+        let storage = Storage::open_in_memory(dir.clone()).unwrap();
+        let shelf = ShelfService::new(storage.clone());
+
+        let text_item = ShelfItem {
+            id: "text-item-12345678".to_string(),
+            kind: ShelfItemKind::Text,
+            name: "会议备忘: Q2/规划?".to_string(),
+            path: None,
+            preview_text: Some("第一行：确认发布时间\n第二行：回归测试".to_string()),
+            thumb_base64: None,
+            mime_type: "text/plain".to_string(),
+            size_bytes: 0,
+            created_at: now_millis(),
+            missing: None,
+        };
+        let url_item = ShelfItem {
+            id: "url-item-abcdef12".to_string(),
+            kind: ShelfItemKind::Url,
+            name: "https://island.ai/docs".to_string(),
+            path: None,
+            preview_text: Some("https://island.ai/docs".to_string()),
+            thumb_base64: None,
+            mime_type: "text/uri-list".to_string(),
+            size_bytes: 0,
+            created_at: now_millis(),
+            missing: None,
+        };
+        storage.insert_shelf_item(&text_item).unwrap();
+        storage.insert_shelf_item(&url_item).unwrap();
+
+        let resolved = shelf
+            .resolve_existing_paths(&[text_item.id.clone(), url_item.id.clone()])
+            .expect("text and url items should materialize to txt files");
+        assert_eq!(resolved.len(), 2);
+        for p in &resolved {
+            let path = Path::new(p);
+            assert!(path.exists());
+            assert_eq!(path.extension().and_then(|e| e.to_str()), Some("txt"));
+            assert!(path.starts_with(storage.shelf_cache_dir()));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&resolved[0]).unwrap(),
+            "第一行：确认发布时间\n第二行：回归测试"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&resolved[1]).unwrap(),
+            "https://island.ai/docs"
+        );
+
+        let updated_text = storage.get_shelf_item_by_id(&text_item.id).unwrap().unwrap();
+        assert_eq!(updated_text.path.as_deref(), Some(resolved[0].as_str()));
+
+        // Resolving again should reuse the persisted file path
+        let resolved_again = shelf
+            .resolve_existing_paths(&[text_item.id.clone()])
+            .unwrap();
+        assert_eq!(resolved_again, vec![resolved[0].clone()]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

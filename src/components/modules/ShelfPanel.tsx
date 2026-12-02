@@ -126,6 +126,7 @@ export function ShelfPanel() {
 
   const handlePointerDownDrag = (item: ShelfItem, e: PointerEvent<HTMLElement>) => {
     if (e.button !== 0 || item.missing) return;
+    e.preventDefault();
     dragCleanupRef.current?.();
     const startX = e.clientX;
     const startY = e.clientY;
@@ -150,7 +151,17 @@ export function ShelfPanel() {
       }
       if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 6) {
         cleanup();
-        void startNativeDrag(ids);
+        void startNativeDrag(ids).then((res) => {
+          if (!res.ok) {
+            pushNotification({
+              id: `drag_err_${Date.now()}`,
+              title: '拖出文件失败',
+              body: res.error ?? '无法拖出：原文件已移动或缺失',
+              tone: 'warn',
+              createdAt: Date.now(),
+            });
+          }
+        });
       }
     };
 
@@ -296,8 +307,9 @@ export function ShelfPanel() {
             return (
               <div
                 key={item.id}
+                draggable={false}
                 onPointerDown={(e) => handlePointerDownDrag(item, e)}
-                className={`group relative flex items-center gap-2 rounded-xl px-2.5 py-2 transition ${
+                className={`group relative flex select-none items-center gap-2 rounded-xl px-2.5 py-2 transition ${
                   item.missing
                     ? 'bg-white/[0.02] opacity-50 ring-1 ring-white/[0.05]'
                     : isSelected
@@ -362,12 +374,13 @@ export function ShelfPanel() {
                     <span
                       role="button"
                       tabIndex={-1}
+                      draggable={false}
                       onPointerDown={(e) => {
                         e.stopPropagation();
                         handlePointerDownDrag(item, e);
                       }}
                       title="按住拖动到其他应用"
-                      className="flex h-6 w-6 cursor-grab items-center justify-center rounded-lg text-zinc-500 transition hover:bg-white/10 hover:text-zinc-200 active:cursor-grabbing"
+                      className="flex h-6 w-6 cursor-grab select-none items-center justify-center rounded-lg text-zinc-500 transition hover:bg-white/10 hover:text-zinc-200 active:cursor-grabbing"
                     >
                       <GripVertical className="h-3.5 w-3.5" />
                     </span>

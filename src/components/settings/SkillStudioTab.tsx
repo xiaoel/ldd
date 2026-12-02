@@ -313,26 +313,26 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
     <div className="space-y-5">
       {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[12px] text-zinc-400">
+        <p className="min-w-0 flex-1 text-[12px] text-zinc-400">
           可视化编排专属 Magic Slot 魔法配方，保存后即刻热生效，并可生成免密钥 `.island` 口令一键分享。
         </p>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={() => setImportOpen(true)}
-            className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-white/[0.08] px-3 py-1.5 text-[12px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.14]"
+            className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-white/[0.08] px-3 py-1.5 text-[12px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.14]"
           >
-            <Download className="h-3.5 w-3.5 text-sky-300" />
+            <Download className="h-3.5 w-3.5 shrink-0 text-sky-300" />
             <span>导入 .island 口令</span>
           </button>
 
           <button
             type="button"
             onClick={() => setEditingDraft(emptyDraft())}
-            className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[12px] font-semibold text-zinc-950 transition hover:bg-white"
+            className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[12px] font-semibold text-zinc-950 transition hover:bg-white"
           >
-            <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
+            <Plus className="h-3.5 w-3.5 shrink-0 stroke-[2.5]" />
             <span>新建 Skill 配方</span>
           </button>
         </div>
@@ -573,7 +573,7 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
               <button
                 type="button"
                 onClick={() => setEditingDraft(null)}
-                className="cursor-pointer rounded-xl px-3 py-1.5 text-[12px] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200"
+                className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl px-3 py-1.5 text-[12px] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200"
               >
                 取消
               </button>
@@ -581,7 +581,7 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
                 type="button"
                 disabled={savingDraft}
                 onClick={() => void handleSaveDraft()}
-                className="cursor-pointer rounded-xl bg-zinc-100 px-4 py-1.5 text-[12px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-zinc-100 px-4 py-1.5 text-[12px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
               >
                 保存并热更新
               </button>
@@ -616,7 +616,7 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
             <button
               type="button"
               onClick={() => setImportOpen(false)}
-              className="cursor-pointer rounded-xl px-3 py-1.5 text-[11.5px] text-zinc-400 hover:bg-white/[0.08]"
+              className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl px-3 py-1.5 text-[11.5px] text-zinc-400 hover:bg-white/[0.08]"
             >
               取消
             </button>
@@ -624,7 +624,7 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
               type="button"
               disabled={importing || !importRaw.trim()}
               onClick={() => void handleImport()}
-              className="cursor-pointer rounded-xl bg-zinc-100 px-4 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-40"
+              className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-zinc-100 px-4 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-40"
             >
               校验并导入
             </button>
@@ -659,31 +659,31 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
             <button
               type="button"
               onClick={() => setShowJsonPreview((v) => !v)}
-              className="flex cursor-pointer items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-200"
+              className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap text-[11px] text-zinc-400 hover:text-zinc-200"
             >
-              <Code2 className="h-3.5 w-3.5" />
+              <Code2 className="h-3.5 w-3.5 shrink-0" />
               <span>{showJsonPreview ? '收起 .island JSON' : '查看 .island JSON 原文'}</span>
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleDownloadIsland}
-                className="flex cursor-pointer items-center gap-1 rounded-xl bg-white/[0.08] px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 ring-1 ring-white/10 hover:bg-white/[0.15]"
+                className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-xl bg-white/[0.08] px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 ring-1 ring-white/10 hover:bg-white/[0.15]"
               >
-                <Download className="h-3.5 w-3.5 text-sky-300" />
+                <Download className="h-3.5 w-3.5 shrink-0 text-sky-300" />
                 <span>下载 .island 文件</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => void handleCopyShare('json')}
-                className="flex cursor-pointer items-center gap-1 rounded-xl bg-white/[0.08] px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 ring-1 ring-white/10 hover:bg-white/[0.15]"
+                className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-xl bg-white/[0.08] px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 ring-1 ring-white/10 hover:bg-white/[0.15]"
               >
                 {copiedMode === 'json' ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                 ) : (
-                  <Copy className="h-3.5 w-3.5" />
+                  <Copy className="h-3.5 w-3.5 shrink-0" />
                 )}
                 <span>复制 JSON</span>
               </button>
@@ -691,12 +691,12 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
               <button
                 type="button"
                 onClick={() => void handleCopyShare('code')}
-                className="flex cursor-pointer items-center gap-1 rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-white"
+                className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-white"
               >
                 {copiedMode === 'code' ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                 ) : (
-                  <Copy className="h-3.5 w-3.5" />
+                  <Copy className="h-3.5 w-3.5 shrink-0" />
                 )}
                 <span>一键复制分享口令</span>
               </button>
@@ -727,65 +727,74 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2.5">
-            {customSkills.map((skill) => (
-              <div
-                key={skill.id}
-                className="flex flex-col justify-between rounded-2xl bg-[#121317] p-3.5 ring-1 ring-white/[0.08]"
-              >
-                <div className="flex items-start gap-2.5">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/12 text-sky-300 ring-1 ring-sky-400/25">
-                    <SkillIcon name={skill.icon} className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-semibold text-zinc-100">
-                        {skill.name}
-                      </span>
-                      <span className="shrink-0 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[9.5px] text-sky-300">
-                        自定义
-                      </span>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {customSkills.map((skill) => {
+              const metaLabel = `${skill.executor.type === 'llm_vision' ? 'Vision' : 'Text'} · ${OUTPUT_MODE_LABELS[skill.output.mode]}`;
+              return (
+                <div
+                  key={skill.id}
+                  className="flex flex-col justify-between rounded-2xl bg-[#121317] p-3.5 ring-1 ring-white/[0.08]"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-500/12 text-sky-300 ring-1 ring-sky-400/25">
+                      <SkillIcon name={skill.icon} className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          title={skill.name}
+                          className="min-w-0 flex-1 truncate text-[13px] font-semibold text-zinc-100"
+                        >
+                          {skill.name}
+                        </span>
+                        <span className="shrink-0 whitespace-nowrap rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[9.5px] text-sky-300">
+                          自定义
+                        </span>
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
+                        {skill.description}
+                      </p>
                     </div>
-                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
-                      {skill.description}
-                    </p>
                   </div>
-                </div>
 
-                <div className="mt-3 flex items-center justify-between border-t border-white/[0.06] pt-2.5">
-                  <span className="font-mono-num text-[10px] text-zinc-500">
-                    {skill.executor.type === 'llm_vision' ? 'Vision' : 'Text'} ·{' '}
-                    {OUTPUT_MODE_LABELS[skill.output.mode]}
-                  </span>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => void handleExport(skill)}
-                      className="flex cursor-pointer items-center gap-1 rounded-lg bg-white/[0.07] px-2 py-1 text-[10.5px] text-zinc-200 hover:bg-white/[0.14]"
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+                    <span
+                      title={metaLabel}
+                      className="min-w-0 flex-1 truncate font-mono-num text-[10px] text-zinc-500"
                     >
-                      <Share2 className="h-3 w-3" />
-                      <span>分享口令</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingDraft(draftFromManifest(skill))}
-                      title="编辑"
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(skill)}
-                      title="删除"
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/15 hover:text-red-300"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
+                      {metaLabel}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleExport(skill)}
+                        title="生成免密钥 .island 分享口令"
+                        className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg bg-white/[0.07] px-2 py-1 text-[10.5px] text-zinc-200 hover:bg-white/[0.14]"
+                      >
+                        <Share2 className="h-3 w-3 shrink-0" />
+                        <span>分享口令</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingDraft(draftFromManifest(skill))}
+                        title="编辑"
+                        className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-zinc-100"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(skill)}
+                        title="删除"
+                        className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-zinc-500 hover:bg-red-500/15 hover:text-red-300"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -795,48 +804,57 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
         <h3 className="text-[12.5px] font-semibold text-zinc-300">
           内置官方配方 ({builtinSkills.length})
         </h3>
-        <div className="grid grid-cols-2 gap-2.5">
-          {builtinSkills.map((skill) => (
-            <div
-              key={skill.id}
-              className="flex flex-col justify-between rounded-2xl bg-[#121317] p-3.5 ring-1 ring-white/[0.07]"
-            >
-              <div className="flex items-start gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] text-zinc-200 ring-1 ring-white/10">
-                  <SkillIcon name={skill.icon} className="h-4 w-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-[13px] font-semibold text-zinc-100">
-                      {skill.name}
-                    </span>
-                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-white/[0.07] px-1.5 py-0.5 text-[9.5px] text-zinc-400">
-                      <Lock className="h-2.5 w-2.5" />
-                      官方
-                    </span>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {builtinSkills.map((skill) => {
+            const metaLabel = `${skill.executor.type === 'llm_vision' ? 'Vision' : 'Text'} · ${OUTPUT_MODE_LABELS[skill.output.mode]} · 只读`;
+            return (
+              <div
+                key={skill.id}
+                className="flex flex-col justify-between rounded-2xl bg-[#121317] p-3.5 ring-1 ring-white/[0.07]"
+              >
+                <div className="flex items-start gap-2.5">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] text-zinc-200 ring-1 ring-white/10">
+                    <SkillIcon name={skill.icon} className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        title={skill.name}
+                        className="min-w-0 flex-1 truncate text-[13px] font-semibold text-zinc-100"
+                      >
+                        {skill.name}
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-white/[0.07] px-1.5 py-0.5 text-[9.5px] text-zinc-400">
+                        <Lock className="h-2.5 w-2.5 shrink-0" />
+                        官方
+                      </span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
+                      {skill.description}
+                    </p>
                   </div>
-                  <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-zinc-400">
-                    {skill.description}
-                  </p>
+                </div>
+
+                <div className="mt-3 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2.5">
+                  <span
+                    title={metaLabel}
+                    className="min-w-0 flex-1 truncate font-mono-num text-[10px] text-zinc-500"
+                  >
+                    {metaLabel}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleExport(skill)}
+                    title="生成免密钥 .island 分享口令"
+                    className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg bg-white/[0.06] px-2 py-1 text-[10.5px] text-zinc-300 hover:bg-white/[0.13] hover:text-zinc-100"
+                  >
+                    <Share2 className="h-3 w-3 shrink-0" />
+                    <span>分享口令</span>
+                  </button>
                 </div>
               </div>
-
-              <div className="mt-3 flex items-center justify-between border-t border-white/[0.06] pt-2.5">
-                <span className="font-mono-num text-[10px] text-zinc-500">
-                  {skill.executor.type === 'llm_vision' ? 'Vision' : 'Text'} ·{' '}
-                  {OUTPUT_MODE_LABELS[skill.output.mode]} · 只读
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleExport(skill)}
-                  className="flex cursor-pointer items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-1 text-[10.5px] text-zinc-300 hover:bg-white/[0.13] hover:text-zinc-100"
-                >
-                  <Share2 className="h-3 w-3" />
-                  <span>生成分享口令</span>
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>

@@ -95,6 +95,7 @@ export const SkillResultCard = forwardRef<HTMLDivElement, SkillResultCardProps>(
 
     const handleFilePointerDown = (fileId: string, e: PointerEvent<HTMLElement>) => {
       if (e.button !== 0) return;
+      e.preventDefault();
       dragCleanupRef.current?.();
       const startX = e.clientX;
       const startY = e.clientY;
@@ -115,7 +116,17 @@ export const SkillResultCard = forwardRef<HTMLDivElement, SkillResultCardProps>(
         }
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 6) {
           cleanup();
-          void startNativeDrag([fileId]);
+          void startNativeDrag([fileId]).then((res) => {
+            if (!res.ok) {
+              pushNotification({
+                id: `drag_err_${Date.now()}`,
+                title: '拖出文件失败',
+                body: res.error ?? '无法拖出：原文件已移动或缺失',
+                tone: 'warn',
+                createdAt: Date.now(),
+              });
+            }
+          });
         }
       };
 
@@ -404,9 +415,10 @@ export const SkillResultCard = forwardRef<HTMLDivElement, SkillResultCardProps>(
                 key={file.id}
                 role="button"
                 tabIndex={0}
+                draggable={false}
                 onPointerDown={(e) => handleFilePointerDown(file.id, e)}
                 title="按住拖出到其他应用"
-                className="flex cursor-grab items-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 py-1.5 text-[11px] text-zinc-100 ring-1 ring-white/12 transition hover:bg-white/[0.13] active:cursor-grabbing"
+                className="flex cursor-grab select-none items-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 py-1.5 text-[11px] text-zinc-100 ring-1 ring-white/12 transition hover:bg-white/[0.13] active:cursor-grabbing"
               >
                 <FileDown className="h-3.5 w-3.5 text-emerald-300" />
                 <span className="max-w-[200px] truncate font-medium">{file.name}</span>

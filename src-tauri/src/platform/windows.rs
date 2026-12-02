@@ -8,6 +8,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use tracing::{debug, warn};
 use windows::core::{implement, HSTRING, PCWSTR, PWSTR};
 use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
@@ -39,7 +40,8 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Ole::{
     DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize, CF_HDROP,
-    CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_NONE,
+    CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+    DROPEFFECT_NONE,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::{
@@ -56,8 +58,8 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetLastInputInfo, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, LASTINPUTINFO, VK_CONTROL, VK_LBUTTON, VK_MENU, VK_SHIFT, VK_V,
+    GetAsyncKeyState, GetLastInputInfo, ReleaseCapture, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
+    KEYBDINPUT, KEYEVENTF_KEYUP, LASTINPUTINFO, VK_CONTROL, VK_LBUTTON, VK_MENU, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::Shell::{
     DefSubclassProc, RemoveWindowSubclass, SHCreateStdEnumFmtEtc, SetWindowSubclass, ShellExecuteW,
@@ -503,7 +505,7 @@ impl PlatformAdapter for WindowsPlatformAdapter {
 
     fn start_file_drag(
         &self,
-        _window: &tauri::WebviewWindow,
+        window: &tauri::WebviewWindow,
         paths: Vec<String>,
     ) -> Result<(), String> {
         let existing: Vec<String> = paths
@@ -514,14 +516,7 @@ impl PlatformAdapter for WindowsPlatformAdapter {
             return Err("No existing files available to drag".to_string());
         }
 
-        let handle = std::thread::Builder::new()
-            .name("island-ole-drag".to_string())
-            .spawn(move || perform_ole_file_drag(&existing))
-            .map_err(|e| format!("Failed to spawn drag thread: {e}"))?;
-
-        handle
-            .join()
-            .map_err(|_| "Drag thread panicked".to_string())?
+        Self::run_on_hwnd_thread(window, move |_hwnd| perform_ole_file_drag(&existing))
     }
 
     fn get_foreground_window_id(&self) -> Option<i64> {
@@ -1543,8 +1538,41 @@ fn query_smtc_snapshot() -> Option<MediaSnapshot> {
         .ok()?
         .get()
         .ok()?;
-    let session = manager.GetCurrentSession().ok()?;
 
+    let current_snap = manager
+        .GetCurrentSession()
+        .ok()
+        .and_then(|s| extract_smtc_session_snapshot(&s));
+    if let Some(ref snap) = current_snap {
+        if snap.is_playing {
+            return current_snap;
+        }
+    }
+
+    let mut fallback_snap = current_snap;
+    if let Ok(sessions) = manager.GetSessions() {
+        let count = sessions.Size().unwrap_or(0);
+        for idx in 0..count {
+            let Ok(session) = sessions.GetAt(idx) else {
+                continue;
+            };
+            if let Some(snap) = extract_smtc_session_snapshot(&session) {
+                if snap.is_playing {
+                    return Some(snap);
+                }
+                if fallback_snap.is_none() {
+                    fallback_snap = Some(snap);
+                }
+            }
+        }
+    }
+
+    fallback_snap
+}
+
+fn extract_smtc_session_snapshot(
+    session: &GlobalSystemMediaTransportControlsSession,
+) -> Option<MediaSnapshot> {
     let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
     let title = props.Title().ok()?.to_string();
     let artist = props.Artist().ok().map(|s| s.to_string()).unwrap_or_default();
@@ -1763,7 +1791,9 @@ impl IDropSource_Impl for SimpleDropSource_Impl {
         if fescapepressed.as_bool() {
             return DRAGDROP_S_CANCEL;
         }
-        if (grfkeystate.0 & MK_LBUTTON_MASK) == 0 {
+        let lbutton_down_async =
+            ((unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16) & 0x8000) != 0;
+        if (grfkeystate.0 & MK_LBUTTON_MASK) == 0 && !lbutton_down_async {
             return DRAGDROP_S_DROP;
         }
         S_OK
@@ -1932,10 +1962,12 @@ fn perform_ole_file_drag(paths: &[String]) -> Result<(), String> {
         let drop_source: IDropSource = SimpleDropSource.into();
         let mut effect = DROPEFFECT_NONE;
 
+        let _ = ReleaseCapture();
+
         let hr = DoDragDrop(
             &data_object,
             &drop_source,
-            DROPEFFECT_COPY | DROPEFFECT_LINK,
+            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
             &mut effect,
         );
 

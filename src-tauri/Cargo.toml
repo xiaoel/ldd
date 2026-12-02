@@ -1,6 +1,6 @@
 [package]
 name = "island-ai"
-version = "1.0.4"
+version = "1.0.5"
 description = "IslandAI — Cross-platform AI Dynamic Island Desktop Hub"
 authors = ["IslandAI Team"]
 edition = "2021"
@@ -48,6 +48,7 @@ windows-core = "0.58"
 windows = { version = "0.58", features = [
   "implement",
   "Foundation",
+  "Foundation_Collections",
   "Media_Control",
   "Storage_Streams",
   "Win32_Foundation",

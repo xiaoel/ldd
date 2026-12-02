@@ -31,8 +31,9 @@ import {
 import { useMeetingStore } from '@/stores/meeting-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useIslandStore } from '@/stores/island-store';
-import { invokeCommand } from '@/lib/tauri-bridge';
+import { invokeCommand, openSettingsWindow } from '@/lib/tauri-bridge';
 import { copyToClipboard, formatBytes, formatDuration } from '@/lib/format';
+import { getOfflineSttModelMeta } from '@/lib/stt-models';
 import { MarkdownContent } from '@/components/common/MarkdownContent';
 
 function formatMeetingClock(seconds: number): string {
@@ -172,6 +173,10 @@ export function MeetingPanel() {
   }, [loadRecorderState, loadNotes, loadOfflineModelStatus]);
 
   useEffect(() => {
+    void loadOfflineModelStatus();
+  }, [sttSettings?.localModelId, loadOfflineModelStatus]);
+
+  useEffect(() => {
     if (recorder.isRecording) {
       setAudioSource(recorder.audioSource);
       setSttMode(recorder.sttMode);
@@ -212,6 +217,12 @@ export function MeetingPanel() {
     ? recorder.liveTranscript
     : liveNote?.transcript ?? '';
 
+  const offlineModelMeta = getOfflineSttModelMeta(
+    offlineModel?.modelId ?? sttSettings?.localModelId,
+  );
+  const offlineModelSizeMb = offlineModel?.sizeMb || offlineModelMeta.sizeMb;
+  const isTinyOfflineModel = offlineModelMeta.id === 'whisper-tiny';
+
   const needsOfflineDownload =
     !recorder.isRecording &&
     sttMode === 'local' &&
@@ -224,7 +235,7 @@ export function MeetingPanel() {
       pushNotification({
         id: `stt_need_model_${Date.now()}`,
         title: '离线语音模型尚未下载',
-        body: '请先一键下载约 150MB 离线模型，或切换为云端 API 模式',
+        body: `请先一键下载 ${offlineModelMeta.label}（约 ${offlineModelSizeMb}MB）离线模型，或切换为云端 API 模式`,
         tone: 'warn',
         createdAt: Date.now(),
       });
@@ -404,7 +415,7 @@ export function MeetingPanel() {
                   setSttMode('local');
                   void loadOfflineModelStatus();
                 }}
-                title="本地离线语音模型转写（约 150MB，零上传更隐私）"
+                title={`本地离线语音模型转写（${offlineModelMeta.label} · 约 ${offlineModelSizeMb}MB，零上传更隐私）`}
                 className={`flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[9.5px] font-medium transition disabled:cursor-not-allowed ${
                   sttMode === 'local'
                     ? 'bg-emerald-500/20 text-emerald-200'
@@ -412,7 +423,7 @@ export function MeetingPanel() {
                 }`}
               >
                 <Cpu className="h-2.5 w-2.5" />
-                <span>离线 ~150MB</span>
+                <span>离线 ~{offlineModelSizeMb}MB</span>
               </button>
             </div>
           </div>
@@ -503,58 +514,99 @@ export function MeetingPanel() {
             )}
           </div>
 
-          {/* Offline Model Download Prompt Banner (Non-blocking) */}
-          {needsOfflineDownload && offlineModel && (
-            <div className="flex shrink-0 flex-col gap-1.5 rounded-xl bg-emerald-500/[0.08] px-3 py-2 ring-1 ring-emerald-400/25">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-emerald-100">
-                  <Cpu className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
-                  <span className="truncate">
-                    {offlineModel.downloading
-                      ? `正在下载离线模型 ${offlineModel.name}`
-                      : `需下载约 ${offlineModel.sizeMb || 150}MB 离线语音模型（${offlineModel.name}）`}
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {!offlineModel.downloading && (
+          {/* Local Offline Model Prompt / Info Strip */}
+          {!recorder.isRecording && sttMode === 'local' && (
+            needsOfflineDownload && offlineModel ? (
+              <div className="flex shrink-0 flex-col gap-1.5 rounded-xl bg-emerald-500/[0.08] px-3 py-2 ring-1 ring-emerald-400/25">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-1.5 text-[11px] text-emerald-100">
+                    <Cpu className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                    <span className="truncate" title={offlineModel.name}>
+                      {offlineModel.downloading
+                        ? `正在下载 ${offlineModelMeta.label}（~${offlineModelSizeMb}MB）`
+                        : `需下载 ${offlineModelMeta.label}（~${offlineModelSizeMb}MB）离线语音模型`}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {!offlineModel.downloading && (
+                      <button
+                        type="button"
+                        onClick={() => void downloadOfflineModel()}
+                        className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg bg-emerald-400 px-2 py-0.5 text-[10.5px] font-semibold text-zinc-950 transition hover:bg-emerald-300"
+                      >
+                        <Download className="h-3 w-3 shrink-0" />
+                        <span>一键下载</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => void downloadOfflineModel()}
-                      className="flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-400 px-2 py-0.5 text-[10.5px] font-semibold text-zinc-950 transition hover:bg-emerald-300"
+                      onClick={() => setSttMode('cloud')}
+                      className="shrink-0 cursor-pointer whitespace-nowrap rounded-lg bg-white/[0.08] px-2 py-0.5 text-[10.5px] text-zinc-200 transition hover:bg-white/[0.15]"
                     >
-                      <Download className="h-3 w-3" />
-                      <span>一键下载</span>
+                      切回云端
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSttMode('cloud')}
-                    className="cursor-pointer rounded-lg bg-white/[0.08] px-2 py-0.5 text-[10.5px] text-zinc-200 transition hover:bg-white/[0.15]"
-                  >
-                    切回云端
-                  </button>
-                </div>
-              </div>
-
-              {offlineModel.downloading && (
-                <div className="flex items-center gap-2">
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-black/45">
-                    <div
-                      className="h-full rounded-full bg-emerald-400 transition-all duration-200"
-                      style={{ width: `${Math.max(2, Math.min(100, offlineModel.progress))}%` }}
-                    />
                   </div>
-                  <span className="font-mono-num shrink-0 text-[10px] text-emerald-200">
-                    {Math.round(offlineModel.progress)}% · {formatBytes(offlineModel.downloadedBytes)} /{' '}
-                    {formatBytes(offlineModel.totalBytes || (offlineModel.sizeMb || 150) * 1024 * 1024)}
+                </div>
+
+                {isTinyOfflineModel && (
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-amber-200/90">
+                    <span className="min-w-0 truncate">
+                      当前为 Tiny 档位；可切至 Base / Small 提升中文识别准确率
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void openSettingsWindow()}
+                      className="shrink-0 cursor-pointer whitespace-nowrap rounded-md bg-amber-400/15 px-1.5 py-0.5 text-[9.5px] font-medium text-amber-200 ring-1 ring-amber-400/30 transition hover:bg-amber-400/25"
+                    >
+                      去设置切换
+                    </button>
+                  </div>
+                )}
+
+                {offlineModel.downloading && (
+                  <div className="flex items-center gap-2">
+                    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-black/45">
+                      <div
+                        className="h-full rounded-full bg-emerald-400 transition-all duration-200"
+                        style={{ width: `${Math.max(2, Math.min(100, offlineModel.progress))}%` }}
+                      />
+                    </div>
+                    <span className="font-mono-num shrink-0 text-[10px] text-emerald-200">
+                      {Math.round(offlineModel.progress)}% · {formatBytes(offlineModel.downloadedBytes)} /{' '}
+                      {formatBytes(offlineModel.totalBytes || offlineModelSizeMb * 1024 * 1024)}
+                    </span>
+                  </div>
+                )}
+
+                {offlineModel.error && (
+                  <p className="text-[10.5px] text-amber-200">{offlineModel.error}</p>
+                )}
+              </div>
+            ) : (
+              <div className="flex shrink-0 items-center justify-between gap-2 rounded-xl bg-emerald-500/[0.06] px-2.5 py-1.5 ring-1 ring-emerald-400/18">
+                <div className="flex min-w-0 items-center gap-1.5 text-[10.5px] text-emerald-100/90">
+                  <Cpu className="h-3 w-3 shrink-0 text-emerald-300" />
+                  <span
+                    className="truncate"
+                    title={`${offlineModel?.name ?? offlineModelMeta.label} (~${offlineModelSizeMb}MB)`}
+                  >
+                    {offlineModelMeta.label} · ~{offlineModelSizeMb}MB
+                    {isTinyOfflineModel
+                      ? '（Tiny 适合草稿，可切至 Base / Small 提升中文识别准确率）'
+                      : ` · ${offlineModelMeta.badge}已就绪`}
                   </span>
                 </div>
-              )}
-
-              {offlineModel.error && (
-                <p className="text-[10.5px] text-amber-200">{offlineModel.error}</p>
-              )}
-            </div>
+                {isTinyOfflineModel && (
+                  <button
+                    type="button"
+                    onClick={() => void openSettingsWindow()}
+                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-md bg-white/[0.08] px-1.5 py-0.5 text-[9.5px] font-medium text-zinc-200 transition hover:bg-white/[0.15]"
+                  >
+                    切换模型
+                  </button>
+                )}
+              </div>
+            )
           )}
 
           {/* Action Error Banner */}

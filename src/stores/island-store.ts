@@ -479,14 +479,18 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
       useUpdaterStore.getState().handleProgress(progress);
     }),
     listenSettingsUpdated((settings) => {
-      const prevExcluded =
-        useSettingsStore.getState().settings.teleprompter.excludeFromCapture;
+      const prevSettings = useSettingsStore.getState().settings;
+      const prevExcluded = prevSettings.teleprompter.excludeFromCapture;
+      const prevLocalModelId = prevSettings.stt?.localModelId;
       useSettingsStore.getState().applyExternalSettings(settings);
       const nextExcluded = settings.teleprompter.excludeFromCapture;
       if (nextExcluded !== prevExcluded || useTeleprompterStore.getState().isOpen) {
         void useTeleprompterStore
           .getState()
           .syncCaptureProtectionFromSettings(nextExcluded);
+      }
+      if (settings.stt?.localModelId !== prevLocalModelId) {
+        void useMeetingStore.getState().loadOfflineModelStatus();
       }
     }),
     listenTeleprompterScriptUpdated((payload) => {

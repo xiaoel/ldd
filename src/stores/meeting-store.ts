@@ -24,6 +24,7 @@ const INITIAL_RECORDER_STATE: MeetingRecorderState = {
 };
 
 const SUMMARIZING_PLACEHOLDER = '正在整理会议要点与行动项...';
+let offlineModelReqSeq = 0;
 
 interface StartRecordingParams {
   title?: string;
@@ -118,9 +119,12 @@ export const useMeetingStore = create<MeetingStoreState>((set, get) => ({
   },
 
   loadOfflineModelStatus: async () => {
+    const seq = ++offlineModelReqSeq;
     try {
       const offlineModel = await invokeCommand(COMMANDS.STT_GET_OFFLINE_MODEL_STATUS);
-      set({ offlineModel });
+      if (seq === offlineModelReqSeq) {
+        set({ offlineModel });
+      }
     } catch {
       // Ignore when backend not ready
     }
@@ -260,6 +264,7 @@ export const useMeetingStore = create<MeetingStoreState>((set, get) => ({
   },
 
   downloadOfflineModel: async () => {
+    offlineModelReqSeq += 1;
     set({ actionError: null });
     try {
       const status = await invokeCommand(COMMANDS.STT_DOWNLOAD_OFFLINE_MODEL);
@@ -272,6 +277,7 @@ export const useMeetingStore = create<MeetingStoreState>((set, get) => ({
   },
 
   deleteOfflineModel: async () => {
+    offlineModelReqSeq += 1;
     set({ actionError: null });
     try {
       const status = await invokeCommand(COMMANDS.STT_DELETE_OFFLINE_MODEL);

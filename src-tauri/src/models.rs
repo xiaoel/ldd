@@ -919,7 +919,7 @@ impl Default for SttSettings {
             cloud_base_url: String::new(),
             cloud_model: "whisper-1".to_string(),
             language: "zh".to_string(),
-            local_model_id: "whisper-tiny".to_string(),
+            local_model_id: "whisper-base".to_string(),
             has_cloud_api_key: false,
         }
     }
@@ -1552,7 +1552,7 @@ mod tests {
         assert_eq!(parsed.stt.mode, SttMode::Cloud);
         assert_eq!(parsed.stt.audio_source, MeetingAudioSource::SystemAndMic);
         assert!(parsed.stt.cloud_base_url.is_empty());
-        assert_eq!(parsed.stt.local_model_id, "whisper-tiny");
+        assert_eq!(parsed.stt.local_model_id, "whisper-base");
 
         let empty: SttSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, SttSettings::default());

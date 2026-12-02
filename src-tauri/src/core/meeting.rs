@@ -29,19 +29,56 @@ use crate::models::{
 };
 
 pub const TARGET_SAMPLE_RATE: u32 = 16_000;
+const MIN_PAUSE_SPLIT_SECS: usize = 8;
+const MIN_PAUSE_SPLIT_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * MIN_PAUSE_SPLIT_SECS;
+const PAUSE_WINDOW_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize * 35) / 100; // 0.35s
 const CHUNK_DURATION_SECS: usize = 15;
 const CHUNK_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * CHUNK_DURATION_SECS;
 const MIN_FINAL_CHUNK_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 2; // 0.5s
-const SILENCE_RMS_THRESHOLD: f32 = 0.0025;
+const SILENCE_RMS_THRESHOLD: f32 = 0.008;
+const PAUSE_RMS_THRESHOLD: f32 = 0.012;
+const MAX_PROMPT_PREFIX_TOKENS: usize = 64;
+const ZH_SIMPLIFIED_PROMPT: &str = "以下是普通话的句子，使用简体中文输出。";
 
-pub const OFFLINE_MODEL_ID: &str = "whisper-tiny";
-pub const OFFLINE_MODEL_NAME: &str = "Whisper Tiny (多语言离线模型)";
-pub const OFFLINE_MODEL_SIZE_MB: u64 = 151;
 const OFFLINE_MODEL_FILES: &[&str] = &["config.json", "tokenizer.json", "model.safetensors"];
-const MODEL_MIRRORS: &[&str] = &[
-    "https://hf-mirror.com/openai/whisper-tiny/resolve/main",
-    "https://huggingface.co/openai/whisper-tiny/resolve/main",
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OfflineModelSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub size_mb: u64,
+    pub hf_repo: &'static str,
+}
+
+const OFFLINE_MODEL_SPECS: &[OfflineModelSpec] = &[
+    OfflineModelSpec {
+        id: "whisper-tiny",
+        name: "Whisper Tiny（极速轻量 · ~151MB）",
+        size_mb: 151,
+        hf_repo: "openai/whisper-tiny",
+    },
+    OfflineModelSpec {
+        id: "whisper-base",
+        name: "Whisper Base（均衡推荐 · ~290MB）",
+        size_mb: 290,
+        hf_repo: "openai/whisper-base",
+    },
+    OfflineModelSpec {
+        id: "whisper-small",
+        name: "Whisper Small（中文高精度推荐 · ~967MB）",
+        size_mb: 967,
+        hf_repo: "openai/whisper-small",
+    },
 ];
+
+pub fn resolve_offline_model_spec(model_id: &str) -> OfflineModelSpec {
+    let norm = model_id.trim().to_ascii_lowercase();
+    OFFLINE_MODEL_SPECS
+        .iter()
+        .copied()
+        .find(|spec| spec.id == norm)
+        .unwrap_or(OFFLINE_MODEL_SPECS[1]) // whisper-base
+}
 
 const MEETING_SUMMARY_SYSTEM_PROMPT: &str = "\
 你是资深中文会议纪要与行动项提炼专家。请根据用户提供的会议语音转写原文，输出高密度、结构化的 Markdown 会议纪要。\
@@ -119,6 +156,7 @@ impl RecorderRuntime {
 #[derive(Default)]
 struct DownloadRuntime {
     downloading: bool,
+    model_id: Option<String>,
     progress: f64,
     downloaded_bytes: u64,
     total_bytes: u64,
@@ -182,11 +220,12 @@ impl MeetingService {
         let resolved_source = audio_source.unwrap_or(settings.stt.audio_source);
         let resolved_mode = stt_mode.unwrap_or(settings.stt.mode);
 
+        let spec = self.active_model_spec();
         if resolved_mode == SttMode::Local && !self.is_offline_model_installed() {
-            return Err(
-                "本地离线语音模型尚未下载，请先在设置中下载 Whisper Tiny 模型，或切换为云端转写。"
-                    .to_string(),
-            );
+            return Err(format!(
+                "本地离线语音模型（{}）尚未下载，请先在设置中下载模型，或切换为云端转写。",
+                spec.name
+            ));
         }
 
         {
@@ -442,7 +481,7 @@ impl MeetingService {
             secs,
             match note.stt_mode {
                 SttMode::Cloud => "云端 Whisper",
-                SttMode::Local => "本地离线 Whisper Tiny",
+                SttMode::Local => "本地离线 Whisper",
             }
         ));
 
@@ -461,11 +500,17 @@ impl MeetingService {
     }
 
     // ------------------------------------------------------------------------
-    // Offline Model Management (Whisper Tiny ~151MB)
+    // Offline Model Management (Whisper Tiny / Base / Small)
     // ------------------------------------------------------------------------
 
+    pub fn active_model_spec(&self) -> OfflineModelSpec {
+        let model_id = self.storage.load_settings().stt.local_model_id;
+        resolve_offline_model_spec(&model_id)
+    }
+
     pub fn offline_model_dir(&self) -> PathBuf {
-        self.storage.models_dir().join(OFFLINE_MODEL_ID)
+        let spec = self.active_model_spec();
+        self.storage.models_dir().join(spec.id)
     }
 
     pub fn is_offline_model_installed(&self) -> bool {
@@ -473,28 +518,40 @@ impl MeetingService {
     }
 
     pub fn get_offline_model_status(&self) -> OfflineModelStatus {
-        let dir = self.offline_model_dir();
+        let spec = self.active_model_spec();
+        let dir = self.storage.models_dir().join(spec.id);
         let installed = is_model_dir_complete(&dir);
         let rt = self.download_state.lock().ok();
         let (downloading, progress, downloaded_bytes, total_bytes, error) = match rt {
-            Some(g) => (
-                g.downloading,
-                if installed && !g.downloading {
-                    100.0
+            Some(g) => {
+                let same_model = g.model_id.as_deref() == Some(spec.id);
+                if g.downloading && same_model {
+                    (
+                        true,
+                        g.progress,
+                        g.downloaded_bytes,
+                        g.total_bytes,
+                        g.error.clone(),
+                    )
+                } else if g.downloading {
+                    (false, if installed { 100.0 } else { 0.0 }, 0, 0, None)
                 } else {
-                    g.progress
-                },
-                g.downloaded_bytes,
-                g.total_bytes,
-                g.error.clone(),
-            ),
+                    (
+                        false,
+                        if installed { 100.0 } else { g.progress },
+                        if installed { g.downloaded_bytes } else { 0 },
+                        if installed { g.total_bytes } else { 0 },
+                        if same_model { g.error.clone() } else { None },
+                    )
+                }
+            }
             None => (false, if installed { 100.0 } else { 0.0 }, 0, 0, None),
         };
 
         OfflineModelStatus {
-            model_id: OFFLINE_MODEL_ID.to_string(),
-            name: OFFLINE_MODEL_NAME.to_string(),
-            size_mb: OFFLINE_MODEL_SIZE_MB,
+            model_id: spec.id.to_string(),
+            name: spec.name.to_string(),
+            size_mb: spec.size_mb,
             installed,
             downloading,
             progress,
@@ -510,6 +567,7 @@ impl MeetingService {
     }
 
     pub fn download_offline_model(&self) -> Result<OfflineModelStatus, String> {
+        let spec = self.active_model_spec();
         if self.is_offline_model_installed() {
             let status = self.get_offline_model_status();
             self.events
@@ -523,23 +581,27 @@ impl MeetingService {
                 .lock()
                 .map_err(|_| "Download state lock poisoned".to_string())?;
             if guard.downloading {
-                return Ok(OfflineModelStatus {
-                    model_id: OFFLINE_MODEL_ID.to_string(),
-                    name: OFFLINE_MODEL_NAME.to_string(),
-                    size_mb: OFFLINE_MODEL_SIZE_MB,
-                    installed: false,
-                    downloading: true,
-                    progress: guard.progress,
-                    downloaded_bytes: guard.downloaded_bytes,
-                    total_bytes: guard.total_bytes,
-                    error: None,
-                    path: None,
-                });
+                if guard.model_id.as_deref() == Some(spec.id) {
+                    return Ok(OfflineModelStatus {
+                        model_id: spec.id.to_string(),
+                        name: spec.name.to_string(),
+                        size_mb: spec.size_mb,
+                        installed: false,
+                        downloading: true,
+                        progress: guard.progress,
+                        downloaded_bytes: guard.downloaded_bytes,
+                        total_bytes: guard.total_bytes,
+                        error: None,
+                        path: None,
+                    });
+                }
+                return Err("另一个离线模型正在下载中，请等待完成".to_string());
             }
             guard.downloading = true;
+            guard.model_id = Some(spec.id.to_string());
             guard.progress = 0.0;
             guard.downloaded_bytes = 0;
-            guard.total_bytes = OFFLINE_MODEL_SIZE_MB * 1024 * 1024;
+            guard.total_bytes = spec.size_mb * 1024 * 1024;
             guard.error = None;
         }
 
@@ -549,7 +611,7 @@ impl MeetingService {
 
         let service = self.clone();
         tauri::async_runtime::spawn(async move {
-            service.run_offline_model_download().await;
+            service.run_offline_model_download(spec).await;
         });
 
         Ok(initial_status)
@@ -561,10 +623,13 @@ impl MeetingService {
                 return Err("模型正在下载中，请等待下载完成后再删除".to_string());
             }
         }
+        let spec = self.active_model_spec();
         if let Ok(mut engine) = self.local_engine.lock() {
-            *engine = None;
+            if engine.as_ref().is_some_and(|e| e.loaded_model_id == spec.id) {
+                *engine = None;
+            }
         }
-        let dir = self.offline_model_dir();
+        let dir = self.storage.models_dir().join(spec.id);
         if dir.exists() {
             std::fs::remove_dir_all(&dir)
                 .map_err(|e| format!("删除离线模型目录失败: {e}"))?;
@@ -578,16 +643,21 @@ impl MeetingService {
         Ok(status)
     }
 
-    async fn run_offline_model_download(&self) {
-        let model_dir = self.offline_model_dir();
+    async fn run_offline_model_download(&self, spec: OfflineModelSpec) {
+        let model_dir = self.storage.models_dir().join(spec.id);
         if let Err(err) = std::fs::create_dir_all(&model_dir) {
             self.finish_download_error(&format!("无法创建模型存储目录: {err}"));
             return;
         }
 
-        let expected_total: u64 = OFFLINE_MODEL_SIZE_MB * 1024 * 1024;
+        let expected_total: u64 = spec.size_mb * 1024 * 1024;
         let mut cumulative_downloaded: u64 = 0;
         let mut estimated_total: u64 = expected_total;
+
+        let mirrors = [
+            format!("https://hf-mirror.com/{}/resolve/main", spec.hf_repo),
+            format!("https://huggingface.co/{}/resolve/main", spec.hf_repo),
+        ];
 
         for file_name in OFFLINE_MODEL_FILES {
             let final_path = model_dir.join(file_name);
@@ -605,9 +675,9 @@ impl MeetingService {
             let mut last_err = String::new();
             let mut succeeded = false;
 
-            for base_url in MODEL_MIRRORS {
+            for base_url in &mirrors {
                 let url = format!("{base_url}/{file_name}");
-                info!(url = %url, "Downloading offline Whisper model file");
+                info!(model = spec.id, url = %url, "Downloading offline Whisper model file");
 
                 match self
                     .download_single_file(
@@ -729,6 +799,8 @@ impl MeetingService {
     // ------------------------------------------------------------------------
 
     async fn run_transcribe_worker(&self, mut rx: mpsc::UnboundedReceiver<TranscribeJob>) {
+        let mut prev_tail_by_note: HashMap<String, String> = HashMap::new();
+
         while let Some(job) = rx.recv().await {
             match job {
                 TranscribeJob::Chunk {
@@ -745,9 +817,10 @@ impl MeetingService {
                         continue;
                     }
 
+                    let prev_context = prev_tail_by_note.get(&note_id).cloned();
                     let res = match stt_mode {
                         SttMode::Cloud => self.transcribe_cloud(&pcm_16k).await,
-                        SttMode::Local => self.transcribe_local(pcm_16k).await,
+                        SttMode::Local => self.transcribe_local(pcm_16k, prev_context).await,
                     };
 
                     match res {
@@ -756,6 +829,8 @@ impl MeetingService {
                             if cleaned.is_empty() {
                                 continue;
                             }
+                            prev_tail_by_note
+                                .insert(note_id.clone(), take_tail_chars(&cleaned, 120));
                             self.append_transcript_chunk(&note_id, &cleaned);
                         }
                         Err(err) => {
@@ -772,6 +847,7 @@ impl MeetingService {
                     }
                 }
                 TranscribeJob::Finish { note_id } => {
+                    prev_tail_by_note.remove(&note_id);
                     if let Ok(Some(mut note)) = self.storage.get_meeting_note_by_id(&note_id) {
                         if note.transcript.trim().is_empty() {
                             note.status = MeetingNoteStatus::Completed;
@@ -888,26 +964,37 @@ impl MeetingService {
         Ok(body_text.trim().to_string())
     }
 
-    async fn transcribe_local(&self, pcm_16k: Vec<f32>) -> Result<String, String> {
-        let model_dir = self.offline_model_dir();
+    async fn transcribe_local(
+        &self,
+        pcm_16k: Vec<f32>,
+        prev_context: Option<String>,
+    ) -> Result<String, String> {
+        let settings = self.storage.load_settings();
+        let spec = resolve_offline_model_spec(&settings.stt.local_model_id);
+        let model_dir = self.storage.models_dir().join(spec.id);
         if !is_model_dir_complete(&model_dir) {
-            return Err("本地 Whisper 模型未完整安装".to_string());
+            return Err(format!("本地 Whisper 模型（{}）未完整安装", spec.name));
         }
-        let lang = self.storage.load_settings().stt.language;
+        let lang = settings.stt.language;
         let engine_arc = Arc::clone(&self.local_engine);
 
         tokio::task::spawn_blocking(move || {
             let mut guard = engine_arc
                 .lock()
                 .map_err(|_| "Local Whisper engine lock poisoned".to_string())?;
-            if guard.is_none() {
-                let loaded = LocalWhisperEngine::load(&model_dir)?;
+            let needs_reload = guard
+                .as_ref()
+                .is_none_or(|engine| engine.loaded_model_id != spec.id);
+            if needs_reload {
+                // Release the previous model before loading the new one to cap peak RSS.
+                *guard = None;
+                let loaded = LocalWhisperEngine::load(spec.id, &model_dir)?;
                 *guard = Some(loaded);
             }
             let engine = guard
                 .as_mut()
                 .ok_or_else(|| "Local Whisper engine unavailable".to_string())?;
-            engine.transcribe(&pcm_16k, &lang)
+            engine.transcribe(&pcm_16k, &lang, prev_context.as_deref())
         })
         .await
         .map_err(|e| format!("本地离线转写任务异常: {e}"))?
@@ -1185,8 +1272,8 @@ fn run_audio_capture_loop(
             events.emit_meeting_state_updated(snap);
         }
 
-        if pending_chunk.len() >= CHUNK_SAMPLES {
-            let chunk: Vec<f32> = pending_chunk.drain(..CHUNK_SAMPLES).collect();
+        if let Some(split_len) = find_chunk_split_len(&pending_chunk) {
+            let chunk: Vec<f32> = pending_chunk.drain(..split_len).collect();
             let _ = transcribe_tx.send(TranscribeJob::Chunk {
                 note_id: note_id.clone(),
                 pcm_16k: chunk,
@@ -1359,7 +1446,23 @@ fn build_capture_stream(
 // Pure-Rust Audio DSP: Downmix, Resample, Mix, RMS, WAV Encoder
 // ============================================================================
 
+/// Pause-aware chunk segmentation: prefers splitting during a >=0.35s speech pause
+/// once >=8s of audio has accumulated, with a hard 15s cap to bound latency.
+pub fn find_chunk_split_len(pending: &[f32]) -> Option<usize> {
+    if pending.len() >= CHUNK_SAMPLES {
+        return Some(CHUNK_SAMPLES);
+    }
+    if pending.len() >= MIN_PAUSE_SPLIT_SAMPLES {
+        let tail_start = pending.len().saturating_sub(PAUSE_WINDOW_SAMPLES);
+        if compute_rms_level(&pending[tail_start..]) < PAUSE_RMS_THRESHOLD {
+            return Some(pending.len());
+        }
+    }
+    None
+}
+
 /// Converts interleaved multi-channel PCM at `src_sample_rate` into mono 16kHz `f32` samples.
+/// Uses a Blackman-windowed sinc anti-aliasing low-pass filter when downsampling.
 pub fn downsample_to_16k_mono(
     interleaved: &[f32],
     channels: usize,
@@ -1389,13 +1492,55 @@ pub fn downsample_to_16k_mono(
     let out_len = ((mono.len() as f64) / ratio).round().max(1.0) as usize;
     let mut out = Vec::with_capacity(out_len);
 
-    for i in 0..out_len {
-        let src_pos = (i as f64) * ratio;
-        let idx0 = (src_pos.floor() as usize).min(mono.len() - 1);
-        let idx1 = (idx0 + 1).min(mono.len() - 1);
-        let frac = (src_pos - (idx0 as f64)) as f32;
-        let sample = mono[idx0] * (1.0 - frac) + mono[idx1] * frac;
-        out.push(sample.clamp(-1.0, 1.0));
+    if src_sample_rate > TARGET_SAMPLE_RATE {
+        // Anti-aliasing low-pass windowed-sinc filter before decimation (e.g. 48kHz -> 16kHz).
+        const ZERO_CROSSINGS: f64 = 12.0;
+        let fc = 0.45 / ratio;
+        let radius = (ZERO_CROSSINGS * ratio).ceil() as isize;
+        let max_idx = (mono.len() - 1) as isize;
+        let pi = std::f64::consts::PI;
+
+        for i in 0..out_len {
+            let src_pos = (i as f64) * ratio;
+            let center = src_pos.round() as isize;
+            let mut acc = 0.0_f64;
+            let mut w_sum = 0.0_f64;
+
+            for k in (center - radius)..=(center + radius) {
+                let d = (k as f64) - src_pos;
+                let t = d / (radius as f64);
+                if t.abs() >= 1.0 {
+                    continue;
+                }
+                let win = 0.42 + 0.5 * (pi * t).cos() + 0.08 * (2.0 * pi * t).cos();
+                let u = 2.0 * fc * d;
+                let sinc = if u.abs() < 1e-8 {
+                    1.0
+                } else {
+                    (pi * u).sin() / (pi * u)
+                };
+                let coeff = win * sinc;
+                let idx = k.clamp(0, max_idx) as usize;
+                acc += (mono[idx] as f64) * coeff;
+                w_sum += coeff;
+            }
+
+            let sample = if w_sum.abs() > 1e-12 {
+                (acc / w_sum) as f32
+            } else {
+                mono[center.clamp(0, max_idx) as usize]
+            };
+            out.push(sample.clamp(-1.0, 1.0));
+        }
+    } else {
+        for i in 0..out_len {
+            let src_pos = (i as f64) * ratio;
+            let idx0 = (src_pos.floor() as usize).min(mono.len() - 1);
+            let idx1 = (idx0 + 1).min(mono.len() - 1);
+            let frac = (src_pos - (idx0 as f64)) as f32;
+            let sample = mono[idx0] * (1.0 - frac) + mono[idx1] * frac;
+            out.push(sample.clamp(-1.0, 1.0));
+        }
     }
 
     out
@@ -1480,6 +1625,7 @@ pub fn is_model_dir_complete(dir: &Path) -> bool {
 // ============================================================================
 
 struct LocalWhisperEngine {
+    loaded_model_id: String,
     model: Whisper,
     config: WhisperConfig,
     tokenizer: WhisperTokenizer,
@@ -1488,7 +1634,7 @@ struct LocalWhisperEngine {
 }
 
 impl LocalWhisperEngine {
-    fn load(model_dir: &Path) -> Result<Self, String> {
+    fn load(model_id: &str, model_dir: &Path) -> Result<Self, String> {
         let config_str = std::fs::read_to_string(model_dir.join("config.json"))
             .map_err(|e| format!("读取 Whisper config.json 失败: {e}"))?;
         let config: WhisperConfig = serde_json::from_str(&config_str)
@@ -1509,6 +1655,7 @@ impl LocalWhisperEngine {
             .map_err(|e| format!("构建 Whisper 模型失败: {e}"))?;
 
         Ok(Self {
+            loaded_model_id: model_id.to_string(),
             model,
             config,
             tokenizer,
@@ -1517,7 +1664,12 @@ impl LocalWhisperEngine {
         })
     }
 
-    fn transcribe(&mut self, pcm_16k: &[f32], language: &str) -> Result<String, String> {
+    fn transcribe(
+        &mut self,
+        pcm_16k: &[f32],
+        language: &str,
+        prev_context: Option<&str>,
+    ) -> Result<String, String> {
         if pcm_16k.is_empty() {
             return Ok(String::new());
         }
@@ -1530,6 +1682,7 @@ impl LocalWhisperEngine {
             .map_err(|e| format!("构造 mel tensor 失败: {e}"))?;
 
         let mut segments_out = Vec::new();
+        let mut rolling_context = prev_context.map(str::to_string);
         let mut seek = 0usize;
         while seek < n_frames {
             let segment_size = usize::min(n_frames - seek, m::N_FRAMES);
@@ -1539,9 +1692,10 @@ impl LocalWhisperEngine {
             let mel_seg = mel_tensor
                 .narrow(2, seek, segment_size)
                 .map_err(|e| format!("切片 mel 频谱失败: {e}"))?;
-            let text = self.decode_segment(&mel_seg, language)?;
+            let text = self.decode_segment(&mel_seg, language, rolling_context.as_deref())?;
             let trimmed = text.trim();
             if !trimmed.is_empty() {
+                rolling_context = Some(take_tail_chars(trimmed, 120));
                 segments_out.push(trimmed.to_string());
             }
             seek += segment_size;
@@ -1550,7 +1704,12 @@ impl LocalWhisperEngine {
         Ok(segments_out.join(" "))
     }
 
-    fn decode_segment(&mut self, mel_segment: &Tensor, language: &str) -> Result<String, String> {
+    fn decode_segment(
+        &mut self,
+        mel_segment: &Tensor,
+        language: &str,
+        prev_context: Option<&str>,
+    ) -> Result<String, String> {
         self.model.reset_kv_cache();
         let audio_features = self
             .model
@@ -1558,34 +1717,14 @@ impl LocalWhisperEngine {
             .forward(mel_segment, true)
             .map_err(|e| format!("Whisper 编码器前向失败: {e}"))?;
 
-        let sot_token = self
-            .tokenizer
-            .token_id(m::SOT_TOKEN)
-            .ok_or_else(|| "tokenizer 缺少 SOT token".to_string())?;
-        let transcribe_token = self
-            .tokenizer
-            .token_id(m::TRANSCRIBE_TOKEN)
-            .ok_or_else(|| "tokenizer 缺少 transcribe token".to_string())?;
-        let no_timestamps_token = self
-            .tokenizer
-            .token_id(m::NO_TIMESTAMPS_TOKEN)
-            .ok_or_else(|| "tokenizer 缺少 notimestamps token".to_string())?;
         let eot_token = self
             .tokenizer
             .token_id(m::EOT_TOKEN)
             .ok_or_else(|| "tokenizer 缺少 EOT token".to_string())?;
         let timestamp_begin = self.tokenizer.token_id("<|0.00|>").unwrap_or(u32::MAX);
 
-        let mut tokens: Vec<u32> = vec![sot_token];
-        let lang_norm = language.trim().to_ascii_lowercase();
-        if !lang_norm.is_empty() && lang_norm != "auto" {
-            let lang_tag = format!("<|{lang_norm}|>");
-            if let Some(lang_id) = self.tokenizer.token_id(&lang_tag) {
-                tokens.push(lang_id);
-            }
-        }
-        tokens.push(transcribe_token);
-        tokens.push(no_timestamps_token);
+        let mut tokens =
+            build_decoder_prompt_tokens(&self.tokenizer, language, prev_context)?;
 
         let prompt_len = tokens.len();
         let max_new_tokens = (self.config.max_target_positions / 2).min(224);
@@ -1648,8 +1787,105 @@ impl LocalWhisperEngine {
             tokens.push(next_token);
         }
 
-        Ok(self.tokenizer.decode(&tokens[prompt_len..]))
+        let raw = self.tokenizer.decode(&tokens[prompt_len..]);
+        Ok(strip_prompt_leakage(&raw))
     }
+}
+
+fn normalize_whisper_language(language: &str) -> Option<String> {
+    let norm = language.trim().to_ascii_lowercase().replace('_', "-");
+    if norm.is_empty() || norm == "auto" {
+        return None;
+    }
+    let base = norm.split('-').next().unwrap_or(&norm).trim();
+    if base.is_empty() || base == "auto" {
+        None
+    } else {
+        Some(base.to_string())
+    }
+}
+
+fn build_decoder_prompt_tokens(
+    tokenizer: &WhisperTokenizer,
+    language: &str,
+    prev_context: Option<&str>,
+) -> Result<Vec<u32>, String> {
+    let sot_token = tokenizer
+        .token_id(m::SOT_TOKEN)
+        .ok_or_else(|| "tokenizer 缺少 SOT token".to_string())?;
+    let transcribe_token = tokenizer
+        .token_id(m::TRANSCRIBE_TOKEN)
+        .ok_or_else(|| "tokenizer 缺少 transcribe token".to_string())?;
+    let no_timestamps_token = tokenizer
+        .token_id(m::NO_TIMESTAMPS_TOKEN)
+        .ok_or_else(|| "tokenizer 缺少 notimestamps token".to_string())?;
+
+    let lang_norm = normalize_whisper_language(language);
+    let lang_id = lang_norm
+        .as_deref()
+        .and_then(|l| tokenizer.token_id(&format!("<|{l}|>")));
+
+    let base_sot_len = 3 + usize::from(lang_id.is_some());
+    let mut tokens = Vec::with_capacity(MAX_PROMPT_PREFIX_TOKENS);
+
+    if let Some(startofprev_id) = tokenizer.token_id("<|startofprev|>") {
+        let max_prompt_tokens = MAX_PROMPT_PREFIX_TOKENS.saturating_sub(1 + base_sot_len);
+        let mut prompt_ids: Vec<u32> = Vec::new();
+
+        if lang_norm.as_deref() == Some("zh") {
+            let zh_ids = tokenizer.encode(ZH_SIMPLIFIED_PROMPT);
+            prompt_ids.extend(zh_ids.into_iter().take(max_prompt_tokens));
+        }
+
+        if let Some(prev) = prev_context.map(str::trim).filter(|s| !s.is_empty()) {
+            let remaining = max_prompt_tokens.saturating_sub(prompt_ids.len());
+            if remaining > 0 {
+                let prev_ids = tokenizer.encode(prev);
+                let start = prev_ids.len().saturating_sub(remaining);
+                prompt_ids.extend_from_slice(&prev_ids[start..]);
+            }
+        }
+
+        if !prompt_ids.is_empty() {
+            tokens.push(startofprev_id);
+            tokens.extend(prompt_ids);
+        }
+    }
+
+    tokens.push(sot_token);
+    if let Some(lid) = lang_id {
+        tokens.push(lid);
+    }
+    tokens.push(transcribe_token);
+    tokens.push(no_timestamps_token);
+    Ok(tokens)
+}
+
+fn strip_prompt_leakage(text: &str) -> String {
+    let mut out = text.trim().to_string();
+    for phrase in [
+        ZH_SIMPLIFIED_PROMPT,
+        "以下是普通话的句子，使用简体中文输出",
+        "以下是普通话的句子。",
+        "以下是普通话的句子",
+        "使用简体中文输出。",
+        "使用简体中文输出",
+    ] {
+        if out.contains(phrase) {
+            out = out.replace(phrase, "");
+        }
+    }
+    out.trim_matches(|c: char| c.is_whitespace() || matches!(c, '，' | ',' | '。' | '.'))
+        .trim()
+        .to_string()
+}
+
+fn take_tail_chars(input: &str, max_chars: usize) -> String {
+    let total = input.chars().count();
+    if total <= max_chars {
+        return input.to_string();
+    }
+    input.chars().skip(total - max_chars).collect()
 }
 
 /// Pure-Rust Slaney-normalized mel filterbank identical to librosa/OpenAI Whisper.
@@ -1707,12 +1943,14 @@ pub fn build_slaney_mel_filters(n_mels: usize, n_fft: usize, sample_rate: f64) -
     weights
 }
 
-/// Lightweight 100% pure-Rust Whisper ByteLevel BPE decoder parsed from HuggingFace `tokenizer.json`.
+/// Lightweight 100% pure-Rust Whisper ByteLevel BPE tokenizer parsed from HuggingFace `tokenizer.json`.
 struct WhisperTokenizer {
     token_to_id: HashMap<String, u32>,
     id_to_token: HashMap<u32, String>,
     special_ids: HashSet<u32>,
     unicode_to_byte: HashMap<char, u8>,
+    byte_to_unicode: HashMap<u8, char>,
+    bpe_ranks: HashMap<(String, String), usize>,
 }
 
 impl WhisperTokenizer {
@@ -1721,10 +1959,14 @@ impl WhisperTokenizer {
             .map_err(|e| format!("读取 tokenizer.json 失败: {e}"))?;
         let json: Value =
             serde_json::from_str(&raw).map_err(|e| format!("解析 tokenizer.json 失败: {e}"))?;
+        Self::from_json(&json)
+    }
 
+    fn from_json(json: &Value) -> Result<Self, String> {
         let mut token_to_id = HashMap::new();
         let mut id_to_token = HashMap::new();
         let mut special_ids = HashSet::new();
+        let mut bpe_ranks = HashMap::new();
 
         if let Some(vocab) = json.pointer("/model/vocab").and_then(Value::as_object) {
             for (tok, id_val) in vocab {
@@ -1732,6 +1974,26 @@ impl WhisperTokenizer {
                     let id32 = id as u32;
                     token_to_id.insert(tok.clone(), id32);
                     id_to_token.insert(id32, tok.clone());
+                }
+            }
+        }
+
+        if let Some(merges) = json.pointer("/model/merges").and_then(Value::as_array) {
+            for (rank, entry) in merges.iter().enumerate() {
+                let pair = match entry {
+                    Value::String(s) => s
+                        .split_once(' ')
+                        .map(|(a, b)| (a.to_string(), b.to_string())),
+                    Value::Array(arr) if arr.len() == 2 => {
+                        match (arr[0].as_str(), arr[1].as_str()) {
+                            (Some(a), Some(b)) => Some((a.to_string(), b.to_string())),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some((a, b)) = pair {
+                    bpe_ranks.insert((a, b), rank);
                 }
             }
         }
@@ -1757,16 +2019,90 @@ impl WhisperTokenizer {
             }
         }
 
+        let unicode_to_byte = build_gpt2_unicode_to_byte();
+        let byte_to_unicode: HashMap<u8, char> =
+            unicode_to_byte.iter().map(|(&ch, &b)| (b, ch)).collect();
+
         Ok(Self {
             token_to_id,
             id_to_token,
             special_ids,
-            unicode_to_byte: build_gpt2_unicode_to_byte(),
+            unicode_to_byte,
+            byte_to_unicode,
+            bpe_ranks,
         })
     }
 
     fn token_id(&self, token: &str) -> Option<u32> {
         self.token_to_id.get(token).copied()
+    }
+
+    fn encode(&self, text: &str) -> Vec<u32> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let mut ids = Vec::new();
+        for piece in gpt2_pretokenize(text) {
+            for bpe_tok in self.bpe_encode_bytes(piece.as_bytes()) {
+                if let Some(&id) = self.token_to_id.get(&bpe_tok) {
+                    ids.push(id);
+                } else {
+                    for ch in bpe_tok.chars() {
+                        let mut buf = [0u8; 4];
+                        let s = ch.encode_utf8(&mut buf);
+                        if let Some(&id) = self.token_to_id.get(s) {
+                            ids.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        ids
+    }
+
+    fn bpe_encode_bytes(&self, bytes: &[u8]) -> Vec<String> {
+        let mut word: Vec<String> = bytes
+            .iter()
+            .filter_map(|b| self.byte_to_unicode.get(b).map(|ch| ch.to_string()))
+            .collect();
+        if word.len() <= 1 || self.bpe_ranks.is_empty() {
+            return word;
+        }
+
+        loop {
+            let mut best_rank = usize::MAX;
+            let mut best_pair: Option<(String, String)> = None;
+            for pair in word.windows(2) {
+                if let Some(&rank) = self.bpe_ranks.get(&(pair[0].clone(), pair[1].clone())) {
+                    if rank < best_rank {
+                        best_rank = rank;
+                        best_pair = Some((pair[0].clone(), pair[1].clone()));
+                    }
+                }
+            }
+
+            let Some((first, second)) = best_pair else {
+                break;
+            };
+
+            let mut next_word = Vec::with_capacity(word.len());
+            let mut idx = 0usize;
+            while idx < word.len() {
+                if idx + 1 < word.len() && word[idx] == first && word[idx + 1] == second {
+                    next_word.push(format!("{first}{second}"));
+                    idx += 2;
+                } else {
+                    next_word.push(word[idx].clone());
+                    idx += 1;
+                }
+            }
+            word = next_word;
+            if word.len() <= 1 {
+                break;
+            }
+        }
+
+        word
     }
 
     fn decode(&self, ids: &[u32]) -> String {
@@ -1788,6 +2124,105 @@ impl WhisperTokenizer {
         }
         String::from_utf8_lossy(&bytes).into_owned()
     }
+}
+
+fn consume_same_class(rest: &str, start_offset: usize, first_ch: char) -> usize {
+    let end = start_offset + first_ch.len_utf8();
+    let mode = if first_ch.is_alphabetic() {
+        0u8
+    } else if first_ch.is_numeric() {
+        1u8
+    } else {
+        2u8
+    };
+    for (off, ch) in rest[end..].char_indices() {
+        let matches = match mode {
+            0 => ch.is_alphabetic(),
+            1 => ch.is_numeric(),
+            _ => !ch.is_whitespace() && !ch.is_alphabetic() && !ch.is_numeric(),
+        };
+        if !matches {
+            return end + off;
+        }
+    }
+    rest.len()
+}
+
+fn gpt2_pretokenize(text: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut i = 0usize;
+
+    while i < text.len() {
+        let rest = &text[i..];
+
+        if rest.starts_with('\'') {
+            let lower_prefix: String = rest.chars().take(3).flat_map(|c| c.to_lowercase()).collect();
+            let matched_len = if lower_prefix.starts_with("'re")
+                || lower_prefix.starts_with("'ve")
+                || lower_prefix.starts_with("'ll")
+            {
+                Some(3)
+            } else if lower_prefix.starts_with("'s")
+                || lower_prefix.starts_with("'t")
+                || lower_prefix.starts_with("'m")
+                || lower_prefix.starts_with("'d")
+            {
+                Some(2)
+            } else {
+                None
+            };
+            if let Some(len) = matched_len {
+                pieces.push(&text[i..i + len]);
+                i += len;
+                continue;
+            }
+        }
+
+        let mut chars = rest.char_indices();
+        let (_, first_ch) = chars.next().expect("i < text.len()");
+
+        if first_ch == ' ' {
+            if let Some((second_offset, second_ch)) = chars.next() {
+                if !second_ch.is_whitespace() {
+                    let end = consume_same_class(rest, second_offset, second_ch);
+                    pieces.push(&text[i..i + end]);
+                    i += end;
+                    continue;
+                }
+            }
+        }
+
+        if !first_ch.is_whitespace() {
+            let end = consume_same_class(rest, 0, first_ch);
+            pieces.push(&text[i..i + end]);
+            i += end;
+            continue;
+        }
+
+        let mut ws_end = first_ch.len_utf8();
+        let mut prev_ws_start = 0usize;
+        let mut prev_ws_char = first_ch;
+        let mut followed_by_non_ws = false;
+        for (off, ch) in chars {
+            if ch.is_whitespace() {
+                prev_ws_start = off;
+                prev_ws_char = ch;
+                ws_end = off + ch.len_utf8();
+            } else {
+                followed_by_non_ws = true;
+                break;
+            }
+        }
+        let emit_end = if followed_by_non_ws && prev_ws_char == ' ' && prev_ws_start > 0 {
+            prev_ws_start
+        } else {
+            ws_end
+        };
+        pieces.push(&text[i..i + emit_end]);
+        i += emit_end;
+    }
+
+    pieces
 }
 
 fn build_gpt2_unicode_to_byte() -> HashMap<char, u8> {
@@ -1866,9 +2301,10 @@ mod tests {
         let (events, _log) = EventBus::memory();
         let svc = MeetingService::new(storage.clone(), shelf, events);
 
-        // Offline model initially not installed
+        // Offline model initially not installed (defaults to whisper-base)
         let status = svc.get_offline_model_status();
-        assert_eq!(status.model_id, OFFLINE_MODEL_ID);
+        assert_eq!(status.model_id, "whisper-base");
+        assert_eq!(status.size_mb, 290);
         assert!(!status.installed);
         assert!(!status.downloading);
 
@@ -1880,7 +2316,18 @@ mod tests {
         }
         assert!(svc.get_offline_model_status().installed);
 
-        // Delete offline model
+        // Switching settings to whisper-small dynamically resolves its spec & dir
+        let mut settings = storage.load_settings();
+        settings.stt.local_model_id = "whisper-small".to_string();
+        storage.save_settings(&settings).unwrap();
+        let small_status = svc.get_offline_model_status();
+        assert_eq!(small_status.model_id, "whisper-small");
+        assert_eq!(small_status.size_mb, 967);
+        assert!(!small_status.installed);
+
+        // Switch back to whisper-base and delete offline model
+        settings.stt.local_model_id = "whisper-base".to_string();
+        storage.save_settings(&settings).unwrap();
         let after_del = svc.delete_offline_model().unwrap();
         assert!(!after_del.installed);
 
@@ -1920,5 +2367,131 @@ mod tests {
         assert_eq!(filters.len(), 80 * 201);
         assert!(filters.iter().all(|&v| v.is_finite() && v >= 0.0));
         assert!(filters.iter().any(|&v| v > 0.0));
+    }
+
+    #[test]
+    fn anti_aliasing_resampler_attenuates_above_nyquist_tones() {
+        // Generate 0.2s of 14kHz tone sampled at 48kHz (above 16kHz Nyquist = 8kHz).
+        // Naive decimation/linear interpolation would alias 14kHz to 2kHz at full amplitude.
+        let n_48k = 9600;
+        let mut high_freq = Vec::with_capacity(n_48k);
+        for i in 0..n_48k {
+            let t = (i as f64) / 48_000.0;
+            high_freq.push((2.0 * std::f64::consts::PI * 14_000.0 * t).sin() as f32 * 0.8);
+        }
+        let down_high = downsample_to_16k_mono(&high_freq, 1, 48_000);
+        assert_eq!(down_high.len(), 3200);
+        // Interior samples (away from edge) must be strongly attenuated.
+        let interior_rms = compute_rms_level(&down_high[200..3000]);
+        assert!(
+            interior_rms < 0.02,
+            "14kHz tone should be strongly attenuated, got rms={interior_rms}"
+        );
+
+        // A 1kHz speech-band tone at 48kHz must pass cleanly.
+        let mut speech_freq = Vec::with_capacity(n_48k);
+        for i in 0..n_48k {
+            let t = (i as f64) / 48_000.0;
+            speech_freq.push((2.0 * std::f64::consts::PI * 1_000.0 * t).sin() as f32 * 0.6);
+        }
+        let down_speech = downsample_to_16k_mono(&speech_freq, 1, 48_000);
+        let speech_rms = compute_rms_level(&down_speech[200..3000]);
+        assert!(
+            speech_rms > 1.0 - 0.1 && speech_rms <= 1.0 || speech_rms > 0.8,
+            "1kHz tone should pass cleanly, got rms={speech_rms}"
+        );
+    }
+
+    #[test]
+    fn tokenizer_bpe_encode_roundtrips_and_builds_bounded_startofprev_prompt() {
+        let unicode_to_byte = build_gpt2_unicode_to_byte();
+        let byte_to_unicode: HashMap<u8, char> =
+            unicode_to_byte.iter().map(|(&ch, &b)| (b, ch)).collect();
+
+        let mut vocab = serde_json::Map::new();
+        for b in 0u8..=255u8 {
+            let ch = byte_to_unicode[&b].to_string();
+            vocab.insert(ch, serde_json::json!(b as u64));
+        }
+        // Add a merged token for "he" and "llo"
+        let h = byte_to_unicode[&b'h'];
+        let e = byte_to_unicode[&b'e'];
+        let l = byte_to_unicode[&b'l'];
+        let o = byte_to_unicode[&b'o'];
+        let he = format!("{h}{e}");
+        let ll = format!("{l}{l}");
+        let llo = format!("{ll}{o}");
+        vocab.insert(he.clone(), serde_json::json!(256));
+        vocab.insert(ll.clone(), serde_json::json!(257));
+        vocab.insert(llo.clone(), serde_json::json!(258));
+
+        let tok_json = serde_json::json!({
+            "model": {
+                "vocab": vocab,
+                "merges": [
+                    format!("{h} {e}"),
+                    format!("{l} {l}"),
+                    format!("{ll} {o}")
+                ]
+            },
+            "added_tokens": [
+                { "id": 50258, "content": m::SOT_TOKEN, "special": true },
+                { "id": 50260, "content": "<|zh|>", "special": true },
+                { "id": 50359, "content": m::TRANSCRIBE_TOKEN, "special": true },
+                { "id": 50361, "content": "<|startofprev|>", "special": true },
+                { "id": 50363, "content": m::NO_TIMESTAMPS_TOKEN, "special": true }
+            ]
+        });
+
+        let tok = WhisperTokenizer::from_json(&tok_json).unwrap();
+        let encoded_hello = tok.encode("hello");
+        assert_eq!(encoded_hello, vec![256, 258]);
+        assert_eq!(tok.decode(&encoded_hello), "hello");
+
+        let zh_sample = "你好，测试 Whisper 简体中文！";
+        let zh_ids = tok.encode(zh_sample);
+        assert!(!zh_ids.is_empty());
+        assert_eq!(tok.decode(&zh_ids), zh_sample);
+
+        // Verify language normalization and <= 64 total prompt token cap
+        assert_eq!(normalize_whisper_language("zh-CN"), Some("zh".to_string()));
+        assert_eq!(normalize_whisper_language("zh_Hans"), Some("zh".to_string()));
+        assert_eq!(normalize_whisper_language("auto"), None);
+
+        let long_prev = "这是一段非常长的历史上下文文本，用来测试最大提示词长度限制不会被超过。".repeat(4);
+        let prompt = build_decoder_prompt_tokens(&tok, "zh-CN", Some(&long_prev)).unwrap();
+        assert!(prompt.len() <= MAX_PROMPT_PREFIX_TOKENS);
+        assert_eq!(prompt[0], 50361); // <|startofprev|>
+        assert!(prompt.contains(&50260)); // <|zh|>
+
+        assert_eq!(
+            strip_prompt_leakage("以下是普通话的句子，使用简体中文输出。今天讨论发布计划"),
+            "今天讨论发布计划"
+        );
+    }
+
+    #[test]
+    fn pause_aware_chunk_split_prefers_pause_after_8s_and_caps_at_15s() {
+        let seven_sec = vec![0.2_f32; TARGET_SAMPLE_RATE as usize * 7];
+        assert_eq!(find_chunk_split_len(&seven_sec), None);
+
+        // 8s of speech + 0.35s silence -> splits at full length
+        let mut eight_sec_with_pause = vec![0.2_f32; MIN_PAUSE_SPLIT_SAMPLES];
+        eight_sec_with_pause.extend(vec![0.0_f32; PAUSE_WINDOW_SAMPLES]);
+        assert_eq!(
+            find_chunk_split_len(&eight_sec_with_pause),
+            Some(eight_sec_with_pause.len())
+        );
+
+        // 9s continuous loud speech -> does not split prematurely
+        let nine_sec_loud = vec![0.2_f32; TARGET_SAMPLE_RATE as usize * 9];
+        assert_eq!(find_chunk_split_len(&nine_sec_loud), None);
+
+        // >=15s continuous speech -> hard cap split at CHUNK_SAMPLES
+        let sixteen_sec_loud = vec![0.2_f32; TARGET_SAMPLE_RATE as usize * 16];
+        assert_eq!(
+            find_chunk_split_len(&sixteen_sec_loud),
+            Some(CHUNK_SAMPLES)
+        );
     }
 }

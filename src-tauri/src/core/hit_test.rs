@@ -159,6 +159,20 @@ pub struct HitTestController {
     geometry_dirty: Arc<AtomicBool>,
     drop_grace_cancel: Arc<AtomicBool>,
     interaction_hidden: Arc<AtomicBool>,
+    external_drag_active: Arc<AtomicBool>,
+}
+
+/// RAII guard that keeps the island click-through while a native OLE/AppKit
+/// file drag-out session is in progress, so the transparent overlay canvas
+/// never intercepts drop targets underneath.
+pub struct ExternalDragGuard {
+    external_drag_active: Arc<AtomicBool>,
+}
+
+impl Drop for ExternalDragGuard {
+    fn drop(&mut self) {
+        self.external_drag_active.store(false, Ordering::SeqCst);
+    }
 }
 
 impl HitTestController {
@@ -170,7 +184,25 @@ impl HitTestController {
             geometry_dirty: Arc::new(AtomicBool::new(true)),
             drop_grace_cancel: Arc::new(AtomicBool::new(false)),
             interaction_hidden: Arc::new(AtomicBool::new(false)),
+            external_drag_active: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// Marks an outbound drag session as active and immediately forces cursor
+    /// pass-through on the island window until the returned guard is dropped.
+    pub fn begin_external_drag(&self, window: &tauri::WebviewWindow) -> ExternalDragGuard {
+        self.external_drag_active.store(true, Ordering::SeqCst);
+        if window.set_ignore_cursor_events(true).is_ok() {
+            self.ignoring_cursor.store(true, Ordering::Relaxed);
+        }
+        ExternalDragGuard {
+            external_drag_active: Arc::clone(&self.external_drag_active),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn external_drag_active(&self) -> bool {
+        self.external_drag_active.load(Ordering::SeqCst)
     }
 
     /// While hidden (e.g. fullscreen auto-avoidance), the polling loop forces click-through
@@ -233,6 +265,7 @@ impl HitTestController {
         let geometry_dirty = Arc::clone(&self.geometry_dirty);
         let drop_grace_cancel = Arc::clone(&self.drop_grace_cancel);
         let interaction_hidden = Arc::clone(&self.interaction_hidden);
+        let external_drag_active = Arc::clone(&self.external_drag_active);
 
         if window.set_ignore_cursor_events(true).is_ok() {
             ignoring_cursor.store(true, Ordering::Relaxed);
@@ -245,7 +278,7 @@ impl HitTestController {
                 let mut cached_origin = (0.0_f64, 0.0_f64);
                 let mut cached_scale = 1.0_f64;
                 let mut frame_counter: u64 = 0;
-                let mut hidden_latched = false;
+                let mut suppressed_latched = false;
 
                 while running.load(Ordering::Relaxed) {
                     // Pause polling while the island window is hidden from the tray
@@ -254,13 +287,19 @@ impl HitTestController {
                         continue;
                     }
 
-                    if interaction_hidden.load(Ordering::SeqCst) {
+                    let hidden = interaction_hidden.load(Ordering::SeqCst);
+                    let ext_drag = external_drag_active.load(Ordering::SeqCst);
+                    if hidden || ext_drag {
                         // Force click-through only on the transition, then stay latched.
                         if !ignoring_cursor.load(Ordering::Relaxed)
                             && window.set_ignore_cursor_events(true).is_ok()
                         {
                             ignoring_cursor.store(true, Ordering::Relaxed);
-                            trace!("Interaction hidden: forced cursor pass-through");
+                            trace!(
+                                hidden,
+                                ext_drag,
+                                "Hit-test suppressed: forced cursor pass-through"
+                            );
                         }
                         // Cancel any active drag-wake exactly once with a final `false`.
                         if tracker.drag_wake_active {
@@ -269,15 +308,16 @@ impl HitTestController {
                                 cursor_x: ISLAND_CANVAS_WIDTH / 2.0,
                             });
                         }
-                        if !hidden_latched {
+                        if !suppressed_latched {
                             tracker = DragTrackerState::default();
                             tracker.last_ignore_cursor = true;
-                            hidden_latched = true;
+                            suppressed_latched = true;
                         }
-                        std::thread::sleep(Duration::from_millis(100));
+                        let sleep_ms = if ext_drag { 33 } else { 100 };
+                        std::thread::sleep(Duration::from_millis(sleep_ms));
                         continue;
                     }
-                    hidden_latched = false;
+                    suppressed_latched = false;
 
                     if frame_counter.is_multiple_of(20)
                         || geometry_dirty.swap(false, Ordering::SeqCst)
@@ -456,5 +496,19 @@ mod tests {
         assert_eq!(classify_drop_zone(half - 0.1), DropZone::Shelf);
         assert_eq!(classify_drop_zone(half), DropZone::Magic);
         assert_eq!(classify_drop_zone(600.0), DropZone::Magic);
+    }
+
+    #[test]
+    fn external_drag_guard_sets_and_restores_flag() {
+        let controller = HitTestController::new();
+        assert!(!controller.external_drag_active());
+
+        controller.external_drag_active.store(true, Ordering::SeqCst);
+        let guard = ExternalDragGuard {
+            external_drag_active: Arc::clone(&controller.external_drag_active),
+        };
+        assert!(controller.external_drag_active());
+        drop(guard);
+        assert!(!controller.external_drag_active());
     }
 }

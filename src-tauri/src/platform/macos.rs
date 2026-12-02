@@ -237,6 +237,8 @@ enum MediaPlayerKind {
     Spotify,
     Music,
     NetEaseMusic,
+    QqMusic,
+    KugouMusic,
     Chrome,
     Edge,
     Safari,
@@ -1357,6 +1359,8 @@ fn detect_running_media_players() -> Vec<MediaPlayerKind> {
     let mut has_spotify = false;
     let mut has_music = false;
     let mut has_netease = false;
+    let mut has_qqmusic = false;
+    let mut has_kugou = false;
     let mut has_chrome = false;
     let mut has_edge = false;
     let mut has_safari = false;
@@ -1370,6 +1374,8 @@ fn detect_running_media_players() -> Vec<MediaPlayerKind> {
                 "com.spotify.client" => has_spotify = true,
                 "com.apple.Music" | "com.apple.iTunes" => has_music = true,
                 "com.netease.163music" => has_netease = true,
+                "com.tencent.QQMusicMac" => has_qqmusic = true,
+                "com.kugou.mac.KugouMusic" | "com.kugou.KugouMusic" => has_kugou = true,
                 "com.google.Chrome" => has_chrome = true,
                 "com.microsoft.edgemac" => has_edge = true,
                 "com.apple.Safari" => has_safari = true,
@@ -1378,7 +1384,7 @@ fn detect_running_media_players() -> Vec<MediaPlayerKind> {
         }
     }
 
-    let mut players = Vec::with_capacity(6);
+    let mut players = Vec::with_capacity(8);
     if has_spotify {
         players.push(MediaPlayerKind::Spotify);
     }
@@ -1387,6 +1393,12 @@ fn detect_running_media_players() -> Vec<MediaPlayerKind> {
     }
     if has_netease {
         players.push(MediaPlayerKind::NetEaseMusic);
+    }
+    if has_qqmusic {
+        players.push(MediaPlayerKind::QqMusic);
+    }
+    if has_kugou {
+        players.push(MediaPlayerKind::KugouMusic);
     }
     if has_chrome {
         players.push(MediaPlayerKind::Chrome);
@@ -1482,16 +1494,38 @@ fn query_chromium_music_tab(
     Ok(parse_browser_music_tab(&out, browser_name))
 }
 
+fn query_ax_window_music_player(
+    bundle_ids: &[&str],
+    app_name: &str,
+    idle_titles: &[&str],
+) -> Option<MediaSnapshot> {
+    bundle_ids
+        .iter()
+        .copied()
+        .find_map(find_running_pid_by_bundle_id)
+        .and_then(read_focused_window_title_if_trusted)
+        .and_then(|title| parse_desktop_music_window_title(&title, app_name, idle_titles))
+}
+
 fn query_player_snapshot(player: MediaPlayerKind) -> Result<Option<MediaSnapshot>, AppleScriptFailure> {
     match player {
         MediaPlayerKind::Spotify => query_applescript_media("com.spotify.client", "Spotify", 0.001),
         MediaPlayerKind::Music => query_applescript_media("com.apple.Music", "Apple Music", 1.0),
-        MediaPlayerKind::NetEaseMusic => {
-            let snap = find_running_pid_by_bundle_id("com.netease.163music")
-                .and_then(read_focused_window_title_if_trusted)
-                .and_then(|title| parse_netease_window_title(&title));
-            Ok(snap)
-        }
+        MediaPlayerKind::NetEaseMusic => Ok(query_ax_window_music_player(
+            &["com.netease.163music"],
+            "网易云音乐",
+            &["网易云音乐", "NetEaseMusic"],
+        )),
+        MediaPlayerKind::QqMusic => Ok(query_ax_window_music_player(
+            &["com.tencent.QQMusicMac"],
+            "QQ音乐",
+            &["QQ音乐", "QQMusic", "QQ Music"],
+        )),
+        MediaPlayerKind::KugouMusic => Ok(query_ax_window_music_player(
+            &["com.kugou.mac.KugouMusic", "com.kugou.KugouMusic"],
+            "酷狗音乐",
+            &["酷狗音乐", "KugouMusic", "Kugou Music"],
+        )),
         MediaPlayerKind::Chrome => query_chromium_music_tab("com.google.Chrome", "Chrome"),
         MediaPlayerKind::Edge => query_chromium_music_tab("com.microsoft.edgemac", "Edge"),
         MediaPlayerKind::Safari => {
@@ -1509,13 +1543,30 @@ fn query_player_snapshot(player: MediaPlayerKind) -> Result<Option<MediaSnapshot
     }
 }
 
-fn parse_netease_window_title(raw_title: &str) -> Option<MediaSnapshot> {
-    let trimmed = raw_title.trim();
+fn parse_desktop_music_window_title(
+    raw_title: &str,
+    app_name: &str,
+    idle_titles: &[&str],
+) -> Option<MediaSnapshot> {
+    let mut trimmed = raw_title.trim();
     if trimmed.is_empty()
-        || trimmed == "网易云音乐"
-        || trimmed.eq_ignore_ascii_case("NetEaseMusic")
+        || idle_titles
+            .iter()
+            .any(|idle| trimmed.eq_ignore_ascii_case(idle))
     {
         return None;
+    }
+
+    if let Some((prefix, suffix)) = trimmed.rsplit_once(" - ") {
+        let suffix_trimmed = suffix.trim();
+        let prefix_trimmed = prefix.trim();
+        if !prefix_trimmed.is_empty()
+            && idle_titles
+                .iter()
+                .any(|idle| suffix_trimmed.eq_ignore_ascii_case(idle))
+        {
+            trimmed = prefix_trimmed;
+        }
     }
 
     let (title, artist) = if let Some((left, right)) = trimmed.split_once(" - ") {
@@ -1528,7 +1579,7 @@ fn parse_netease_window_title(raw_title: &str) -> Option<MediaSnapshot> {
     }
 
     Some(MediaSnapshot {
-        app_name: "网易云音乐".to_string(),
+        app_name: app_name.to_string(),
         title,
         artist,
         album: None,
@@ -1634,6 +1685,8 @@ fn dispatch_player_command(player: MediaPlayerKind, cmd: MediaCommand) -> Result
         MediaPlayerKind::Spotify => "com.spotify.client",
         MediaPlayerKind::Music => "com.apple.Music",
         MediaPlayerKind::NetEaseMusic
+        | MediaPlayerKind::QqMusic
+        | MediaPlayerKind::KugouMusic
         | MediaPlayerKind::Chrome
         | MediaPlayerKind::Edge
         | MediaPlayerKind::Safari => {
@@ -2395,13 +2448,49 @@ mod tests {
     }
 
     #[test]
-    fn parses_netease_and_browser_music_tabs() {
-        assert!(parse_netease_window_title("网易云音乐").is_none());
-        let ne = parse_netease_window_title("晴天 - 周杰伦").expect("should parse track");
+    fn parses_netease_qq_kugou_and_browser_music_tabs() {
+        assert!(parse_desktop_music_window_title(
+            "网易云音乐",
+            "网易云音乐",
+            &["网易云音乐", "NetEaseMusic"]
+        )
+        .is_none());
+        let ne = parse_desktop_music_window_title(
+            "晴天 - 周杰伦",
+            "网易云音乐",
+            &["网易云音乐", "NetEaseMusic"],
+        )
+        .expect("should parse netease track");
         assert_eq!(ne.app_name, "网易云音乐");
         assert_eq!(ne.title, "晴天");
         assert_eq!(ne.artist, "周杰伦");
         assert!(ne.is_playing);
+
+        assert!(parse_desktop_music_window_title(
+            "QQ音乐",
+            "QQ音乐",
+            &["QQ音乐", "QQMusic", "QQ Music"]
+        )
+        .is_none());
+        let qq = parse_desktop_music_window_title(
+            "七里香 - 周杰伦 - QQ音乐",
+            "QQ音乐",
+            &["QQ音乐", "QQMusic", "QQ Music"],
+        )
+        .expect("should parse qqmusic track");
+        assert_eq!(qq.app_name, "QQ音乐");
+        assert_eq!(qq.title, "七里香");
+        assert_eq!(qq.artist, "周杰伦");
+
+        let kg = parse_desktop_music_window_title(
+            "稻香 - 周杰伦",
+            "酷狗音乐",
+            &["酷狗音乐", "KugouMusic", "Kugou Music"],
+        )
+        .expect("should parse kugou track");
+        assert_eq!(kg.app_name, "酷狗音乐");
+        assert_eq!(kg.title, "稻香");
+        assert_eq!(kg.artist, "周杰伦");
 
         let web = parse_browser_music_tab(
             "稻香 - 周杰伦 - 网易云音乐\x1fhttps://music.163.com/#/song?id=185809",
