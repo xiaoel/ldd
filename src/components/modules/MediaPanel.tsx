@@ -1,10 +1,11 @@
-import { useRef, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Activity,
   CloudRain,
   Coffee,
   Disc3,
+  EyeOff,
   Music2,
   Pause,
   Play,
@@ -18,8 +19,17 @@ import {
 } from 'lucide-react';
 import { useMediaStore } from '@/stores/media-store';
 import { useSystemStore } from '@/stores/system-store';
+import { useSettingsStore } from '@/stores/settings-store';
+import { useTeleprompterStore } from '@/stores/teleprompter-store';
+import { useMeetingStore } from '@/stores/meeting-store';
 import { formatDuration, safeAccentColor } from '@/lib/format';
 import type { AmbientPreset } from '@/lib/ambient-noise';
+import {
+  computeWorkLifeSnapshot,
+  DEFAULT_WORKLIFE_SETTINGS,
+  formatCountdownHMS,
+  formatCurrency,
+} from '@/lib/worklife';
 import { AudioSpectrum } from '@/components/island/AudioSpectrum';
 
 function formatKbps(kbps: number): string {
@@ -35,6 +45,132 @@ const AMBIENT_META: Record<AmbientPreset, { label: string; icon: typeof CloudRai
   brown: { label: '深海', icon: Waves },
 };
 
+function WorkLifeStrip() {
+  const worklife = useSettingsStore((s) => s.settings.worklife ?? DEFAULT_WORKLIFE_SETTINGS);
+  const avState = useTeleprompterStore((s) => s.avState);
+  const isTeleprompterOpen = useTeleprompterStore((s) => s.isOpen);
+  const captureProtected = useTeleprompterStore((s) => s.captureProtected);
+  const isMeetingRecording = useMeetingStore((s) => s.recorder.isRecording);
+  const tapWoodenFish = useSystemStore((s) => s.tapWoodenFish);
+
+  const [now, setNow] = useState(() => new Date());
+  const [tapBounce, setTapBounce] = useState(0);
+
+  useEffect(() => {
+    if (!worklife.enabled) return;
+    setNow(new Date());
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, [worklife.enabled]);
+
+  const isPrivacyHidden = Boolean(
+    worklife.hideInMeetingOrShare &&
+      (avState.cameraActive ||
+        avState.micActive ||
+        isTeleprompterOpen ||
+        captureProtected === true ||
+        isMeetingRecording),
+  );
+
+  const snap = computeWorkLifeSnapshot(worklife, now);
+  const pct = Math.round(snap.progressRatio * 100);
+
+  const handleTapFish = () => {
+    setTapBounce((v) => v + 1);
+    void tapWoodenFish();
+  };
+
+  return (
+    <div className="mt-1.5 flex items-center justify-between gap-2.5 rounded-xl bg-white/[0.035] px-2.5 py-1.5 ring-1 ring-white/[0.06]">
+      {!worklife.enabled ? (
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-[10.5px] text-zinc-500">
+          <span>打工人下班计时已暂停</span>
+        </div>
+      ) : isPrivacyHidden ? (
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 text-[10.5px] text-zinc-400">
+          <EyeOff className="h-3 w-3 shrink-0 text-amber-300/80" />
+          <span className="truncate">会议 / 共享屏幕防社死隐身中</span>
+        </div>
+      ) : (
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-center justify-between gap-2 text-[10.5px]">
+              <span className="flex items-center gap-1.5 truncate">
+                {snap.phase === 'rest_day' ? (
+                  <span className="font-medium text-emerald-300">双休充电中</span>
+                ) : snap.phase === 'after_work' ? (
+                  <>
+                    <span className="font-semibold text-amber-300">已下班 🎉</span>
+                    <span className="font-mono-num text-[10px] text-zinc-400">
+                      +{formatCountdownHMS(snap.overtimeSec)}
+                    </span>
+                  </>
+                ) : snap.phase === 'before_work' ? (
+                  <>
+                    <span className="text-zinc-400">距上班</span>
+                    <span className="font-mono-num font-medium text-zinc-200">
+                      {formatCountdownHMS(snap.untilWorkSec)}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-zinc-400">
+                      {snap.isLunchBreak ? '午休中 · 距下班' : '距下班'}
+                    </span>
+                    <span className="font-mono-num font-semibold text-zinc-100">
+                      {formatCountdownHMS(snap.remainingSec)}
+                    </span>
+                  </>
+                )}
+              </span>
+
+              {worklife.showEarnings && snap.phase !== 'rest_day' && (
+                <span
+                  className={`font-mono-num shrink-0 font-semibold ${
+                    snap.phase === 'after_work' ? 'text-amber-300' : 'text-emerald-300'
+                  }`}
+                >
+                  今日已赚 {formatCurrency(snap.todayEarned, 2)}
+                </span>
+              )}
+            </div>
+
+            <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/10">
+              <div
+                className={`h-full rounded-full transition-[width] duration-500 ${
+                  snap.phase === 'after_work'
+                    ? 'bg-amber-400'
+                    : snap.isLunchBreak
+                      ? 'bg-sky-400/80'
+                      : 'bg-emerald-400/90'
+                }`}
+                style={{ width: `${snap.phase === 'rest_day' ? 100 : Math.max(2, pct)}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      <motion.button
+        key={tapBounce > 0 ? 'fish-tapped' : 'fish-idle'}
+        type="button"
+        whileTap={{ scale: 0.9 }}
+        animate={tapBounce > 0 ? { scale: [0.92, 1.06, 1] } : undefined}
+        transition={{ duration: 0.18 }}
+        onClick={handleTapFish}
+        title={`敲赛博木鱼（快捷键 ${worklife.woodenFishShortcut || 'Alt+Shift+M'}）`}
+        className="flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg bg-amber-500/12 px-2 py-1 text-[10.5px] font-medium text-amber-200 ring-1 ring-amber-400/25 transition hover:bg-amber-500/22"
+      >
+        <span>🪵</span>
+        <span>木鱼</span>
+        <span className="font-mono-num text-[10px] text-amber-300/90">
+          (功德 {worklife.woodenFishCount ?? 0})
+        </span>
+      </motion.button>
+    </div>
+  );
+}
+
 function SystemFocusStrip() {
   const metrics = useSystemStore((s) => s.metrics);
   const pomoRunning = useSystemStore((s) => s.pomoRunning);
@@ -49,7 +185,7 @@ function SystemFocusStrip() {
   const AmbIcon = amb.icon;
 
   return (
-    <div className="mt-2 flex items-center justify-between gap-2 rounded-xl bg-white/[0.035] px-2.5 py-1.5 ring-1 ring-white/[0.06]">
+    <div className="mt-1.5 flex items-center justify-between gap-2 rounded-xl bg-white/[0.035] px-2.5 py-1.5 ring-1 ring-white/[0.06]">
       {/* Live CPU / MEM / Net Telemetry */}
       <div className="flex items-center gap-2.5 font-mono-num text-[10px] text-zinc-400">
         <span className="inline-flex items-center gap-1 text-zinc-300">
@@ -116,9 +252,9 @@ export function MediaPanel() {
 
   if (!media) {
     return (
-      <div className="flex h-full w-full flex-col justify-between px-4 py-3">
+      <div className="flex h-full w-full flex-col justify-between px-4 py-2.5">
         <div className="flex flex-1 items-center gap-4">
-          <div className="flex h-[78px] w-[78px] shrink-0 items-center justify-center rounded-2xl bg-white/[0.04] ring-1 ring-white/[0.08]">
+          <div className="flex h-[74px] w-[74px] shrink-0 items-center justify-center rounded-2xl bg-white/[0.04] ring-1 ring-white/[0.08]">
             <Disc3 className="h-8 w-8 text-zinc-600" />
           </div>
           <div className="space-y-1">
@@ -130,12 +266,15 @@ export function MediaPanel() {
               当前暂无播放中的音视频
             </h3>
             <p className="max-w-[380px] text-[11px] leading-relaxed text-zinc-400">
-              打开 Spotify、网易云、QQ 音乐、酷狗音乐或浏览器播放时自动同步封面频谱；下方可随时开启专注番茄钟与白噪音。
+              打开 Spotify、网易云、QQ 音乐、酷狗音乐或浏览器播放时自动同步封面频谱；下方可随时开启专注番茄钟、白噪音与赛博木鱼。
             </p>
           </div>
         </div>
 
-        <SystemFocusStrip />
+        <div>
+          <WorkLifeStrip />
+          <SystemFocusStrip />
+        </div>
       </div>
     );
   }
@@ -154,7 +293,7 @@ export function MediaPanel() {
   };
 
   return (
-    <div className="relative flex h-full w-full flex-col justify-between overflow-hidden px-4 py-2.5">
+    <div className="relative flex h-full w-full flex-col justify-between overflow-hidden px-4 py-2">
       {/* Subtle low-saturation ambient cover glow */}
       <div
         className="pointer-events-none absolute -left-8 -top-8 h-36 w-36 rounded-full opacity-[0.16] blur-3xl transition-colors duration-500"
@@ -163,7 +302,7 @@ export function MediaPanel() {
 
       {/* Top row: Artwork + Metadata + Compact Transport */}
       <div className="relative flex items-center gap-3.5">
-        <div className="relative h-[68px] w-[68px] shrink-0 overflow-hidden rounded-[14px] bg-zinc-900 ring-1 ring-white/14 shadow-[0_6px_18px_rgba(0,0,0,0.55)]">
+        <div className="relative h-[62px] w-[62px] shrink-0 overflow-hidden rounded-[14px] bg-zinc-900 ring-1 ring-white/14 shadow-[0_6px_18px_rgba(0,0,0,0.55)]">
           {media.coverBase64 ? (
             <img
               src={media.coverBase64}
@@ -319,8 +458,11 @@ export function MediaPanel() {
         </span>
       </div>
 
-      {/* Live System Telemetry + Pomodoro + White Noise Strip */}
-      <SystemFocusStrip />
+      {/* WorkLife Status + Live System Telemetry + Pomodoro + White Noise Strip */}
+      <div>
+        <WorkLifeStrip />
+        <SystemFocusStrip />
+      </div>
     </div>
   );
 }

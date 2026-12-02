@@ -7,7 +7,9 @@ import {
   Check,
   CheckCircle2,
   Clipboard,
+  Clock,
   Cloud,
+  Coins,
   Copy,
   Cpu,
   Disc3,
@@ -52,6 +54,7 @@ import {
   type MediaSnapshot,
   type MeetingAudioSource,
   type SttMode,
+  type WorkLifeSettings,
 } from '@contracts/ipc';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useTeleprompterStore } from '@/stores/teleprompter-store';
@@ -74,6 +77,7 @@ import {
 import {
   DEFAULT_GUARD_SETTINGS,
   DEFAULT_STT_SETTINGS,
+  DEFAULT_WORKLIFE_SETTINGS,
   emitBridgeEvent,
   invokeCommand,
   isTauriRuntime,
@@ -90,6 +94,8 @@ import {
 } from '@/lib/tauri-bridge';
 import { CompanionSprite } from '@/components/island/CompanionSprite';
 import { MarkdownContent } from '@/components/common/MarkdownContent';
+import { computeWorkLifeSnapshot, formatCurrency } from '@/lib/worklife';
+import { woodenFishAudio } from '@/lib/wooden-fish';
 import { SkillStudioTab } from './SkillStudioTab';
 import { DailyReportCard } from './DailyReportCard';
 
@@ -282,6 +288,13 @@ export function SettingsApp() {
   const [visionModel, setVisionModel] = useState(settings.llm.visionModel);
   const [apiKeyInput, setApiKeyInput] = useState('');
 
+  // WorkLife settings local inputs
+  const worklifeSettings: WorkLifeSettings = settings.worklife ?? DEFAULT_WORKLIFE_SETTINGS;
+  const [salaryInput, setSalaryInput] = useState(String(worklifeSettings.monthlySalary));
+  const [woodenFishShortcutInput, setWoodenFishShortcutInput] = useState(
+    worklifeSettings.woodenFishShortcut || 'Alt+Shift+M',
+  );
+
   // STT local form drafts
   const sttSettings = settings.stt ?? DEFAULT_STT_SETTINGS;
   const selectedOfflineModelMeta = getOfflineSttModelMeta(sttSettings.localModelId);
@@ -343,6 +356,16 @@ export function SettingsApp() {
       }),
       listenEvent(EVENTS.UPDATER_PROGRESS, (progress) => {
         useUpdaterStore.getState().handleProgress(progress);
+      }),
+      listenEvent(EVENTS.WOODEN_FISH_TAPPED, (payload) => {
+        const cur = useSettingsStore.getState().settings;
+        const wl = cur.worklife ?? DEFAULT_WORKLIFE_SETTINGS;
+        if (wl.woodenFishCount !== payload.count) {
+          useSettingsStore.getState().applyExternalSettings({
+            ...cur,
+            worklife: { ...wl, woodenFishCount: payload.count },
+          });
+        }
       }),
       listenSettingsUpdated((nextSettings) => {
         useSettingsStore.getState().applyExternalSettings(nextSettings);
@@ -424,6 +447,11 @@ export function SettingsApp() {
     setSttCloudModel(sttSettings.cloudModel || 'whisper-1');
     setSttLanguage(sttSettings.language || 'zh');
   }, [sttSettings.cloudBaseUrl, sttSettings.cloudModel, sttSettings.language]);
+
+  useEffect(() => {
+    setSalaryInput(String(worklifeSettings.monthlySalary));
+    setWoodenFishShortcutInput(worklifeSettings.woodenFishShortcut || 'Alt+Shift+M');
+  }, [worklifeSettings.monthlySalary, worklifeSettings.woodenFishShortcut]);
 
   const showToast = (msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -589,6 +617,75 @@ export function SettingsApp() {
       showToast(`保存提词稿失败：${msg}`, true);
     } finally {
       setSavingScript(false);
+    }
+  };
+
+  const handleUpdateWorklife = async (patch: Partial<WorkLifeSettings>) => {
+    const next: WorkLifeSettings = { ...worklifeSettings, ...patch };
+    try {
+      await updateSettings({ worklife: next });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '保存失败');
+      showToast(`保存打工人护航设置失败：${msg}`, true);
+    }
+  };
+
+  const commitWorklifeSalary = () => {
+    const parsed = Number(salaryInput);
+    const nextSalary = Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : worklifeSettings.monthlySalary;
+    setSalaryInput(String(nextSalary));
+    if (nextSalary !== worklifeSettings.monthlySalary) {
+      void handleUpdateWorklife({ monthlySalary: nextSalary }).then(() => {
+        showToast('月薪配置已更新（纯本地计算，绝不联网上传）');
+      });
+    }
+  };
+
+  const handleToggleWorkDay = (dayValue: number) => {
+    const current = worklifeSettings.workDays ?? [1, 2, 3, 4, 5];
+    // Normalize legacy 0 (JS Sunday) -> 7 (contract 1=Mon..7=Sun)
+    const normalized = current.map((d) => (d === 0 ? 7 : d));
+    const hasDay = normalized.includes(dayValue);
+    const nextDays = hasDay
+      ? normalized.filter((d) => d !== dayValue)
+      : [...normalized, dayValue].sort((a, b) => a - b);
+    void handleUpdateWorklife({ workDays: nextDays });
+  };
+
+  const handleSaveWoodenFishShortcut = async () => {
+    const sc = woodenFishShortcutInput.trim();
+    if (!sc) {
+      showToast('木鱼快捷键不能为空', true);
+      return;
+    }
+    try {
+      await updateSettings({
+        worklife: { ...worklifeSettings, woodenFishShortcut: sc },
+      });
+      showToast('木鱼全局快捷键已更新');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '快捷键注册冲突');
+      setWoodenFishShortcutInput(worklifeSettings.woodenFishShortcut || 'Alt+Shift+M');
+      showToast(`木鱼快捷键注册失败：${msg}`, true);
+    }
+  };
+
+  const handleTestTapWoodenFish = async () => {
+    if (worklifeSettings.woodenFishSound) {
+      woodenFishAudio.playTap();
+    }
+    try {
+      const res = await invokeCommand(COMMANDS.WORKLIFE_TAP_WOODEN_FISH);
+      const cur = useSettingsStore.getState().settings;
+      const wl = cur.worklife ?? DEFAULT_WORKLIFE_SETTINGS;
+      useSettingsStore.getState().applyExternalSettings({
+        ...cur,
+        worklife: { ...wl, woodenFishCount: res.count },
+      });
+      showToast(`🪵 ${res.phrase}（累计功德 ${res.count}）`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '敲击失败');
+      showToast(`试敲木鱼失败：${msg}`, true);
     }
   };
 
@@ -1203,7 +1300,7 @@ export function SettingsApp() {
   }> = [
     { id: 'general', label: '常规与快捷键', desc: '位置、歌词与组合键', icon: LayoutPanelTop },
     { id: 'teleprompter', label: '提词器与搭子', desc: '防录屏提词 & 伴侣', icon: ScrollText },
-    { id: 'calendar', label: '日程与专注', desc: 'ICS 日程 & 入会提醒', icon: CalendarClock },
+    { id: 'calendar', label: '日程与专注', desc: 'ICS 日程 & 打工人护航', icon: CalendarClock },
     { id: 'studio', label: 'Skill 工坊与战报', desc: '自定义配方 & 算力图', icon: WandSparkles },
     { id: 'guard', label: '消息降噪门卫', desc: '心流过滤 & Webhook', icon: Shield },
     { id: 'ai_mcp', label: 'BYOK 与 MCP', desc: '模型密钥 & Agent 桥', icon: KeyRound },
@@ -1228,7 +1325,7 @@ export function SettingsApp() {
                 IslandAI
               </h1>
               <p className="font-mono-num text-[10px] text-zinc-500">
-                v{updaterInfo?.currentVersion ?? '1.0.5'} · {isTauriRuntime() ? 'Native' : 'Preview'}
+                v{updaterInfo?.currentVersion ?? '1.0.6'} · {isTauriRuntime() ? 'Native' : 'Preview'}
               </p>
             </div>
           </div>
@@ -1480,7 +1577,7 @@ export function SettingsApp() {
                         软件更新（GitHub 一键更新）
                       </span>
                       <span className="font-mono-num shrink-0 whitespace-nowrap rounded-full bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-zinc-300 ring-1 ring-white/[0.08]">
-                        当前 v{updaterInfo?.currentVersion ?? '1.0.5'}
+                        当前 v{updaterInfo?.currentVersion ?? '1.0.6'}
                       </span>
                     </div>
                     <p className="mt-0.5 text-[11.5px] text-zinc-400">
@@ -1506,7 +1603,7 @@ export function SettingsApp() {
                   updaterProgress.status === 'up_to_date') && (
                   <div className="flex items-center gap-2 rounded-xl bg-emerald-500/[0.08] px-3.5 py-2.5 text-[12px] font-medium text-emerald-300 ring-1 ring-emerald-400/25">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>当前已是最新版本（v{updaterInfo?.currentVersion ?? '1.0.5'}）</span>
+                    <span>当前已是最新版本（v{updaterInfo?.currentVersion ?? '1.0.6'}）</span>
                   </div>
                 )}
 
@@ -1994,6 +2091,279 @@ export function SettingsApp() {
             <p className="px-1 text-[10.5px] leading-relaxed text-zinc-500">
               当前按本机时区解析 ICS；暂不支持 EXDATE/跨时区 TZID 与月度重复
             </p>
+
+            {/* WorkLife Escort Card: Off-work Countdown, Real-time Earnings & Cyber Wooden Fish */}
+            {(() => {
+              const worklifeSnap = computeWorkLifeSnapshot(worklifeSettings);
+              const weekdayButtons = [
+                { value: 1, label: '周一' },
+                { value: 2, label: '周二' },
+                { value: 3, label: '周三' },
+                { value: 4, label: '周四' },
+                { value: 5, label: '周五' },
+                { value: 6, label: '周六' },
+                { value: 7, label: '周日' },
+              ];
+              return (
+                <div className="space-y-4 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-500/12 ring-1 ring-amber-400/25">
+                        <Clock className="h-4 w-4 text-amber-300" />
+                      </span>
+                      <div>
+                        <h3 className="text-[13.5px] font-semibold text-zinc-100">
+                          打工人护航（下班倒计时 & 赛博木鱼）
+                        </h3>
+                        <p className="mt-0.5 text-[11.5px] text-zinc-400">
+                          主岛静默态实时显示距下班倒计时与当日进账，开会共享自动隐身
+                        </p>
+                      </div>
+                    </div>
+                    <ToggleSwitch
+                      checked={worklifeSettings.enabled}
+                      onChange={(v) => void handleUpdateWorklife({ enabled: v })}
+                    />
+                  </div>
+
+                  {/* Core Toggles */}
+                  <div className="divide-y divide-white/[0.06] rounded-xl bg-black/30 ring-1 ring-white/[0.06]">
+                    <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                      <div>
+                        <div className="text-[12.5px] font-medium text-zinc-100">
+                          显示实时已赚金额
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-400">
+                          主岛右侧每秒跳动展示今日已赚人民币（关闭则退回普通时钟）
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        checked={worklifeSettings.showEarnings}
+                        onChange={(v) => void handleUpdateWorklife({ showEarnings: v })}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+                      <div>
+                        <div className="text-[12.5px] font-medium text-zinc-100">
+                          开会 / 共享屏幕自动隐身防社死
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-400">
+                          检测到摄像头/麦克风活跃、会议录音或防录屏提词器开启时自动隐藏倒计时与薪资
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        checked={worklifeSettings.hideInMeetingOrShare}
+                        onChange={(v) => void handleUpdateWorklife({ hideInMeetingOrShare: v })}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Work Hours & Lunch Break */}
+                  <div className="space-y-3 rounded-xl bg-black/30 p-3.5 ring-1 ring-white/[0.06]">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <label className="text-[11.5px] font-medium text-zinc-300">上班时间</label>
+                        <input
+                          type="time"
+                          value={worklifeSettings.workStart}
+                          onChange={(e) => void handleUpdateWorklife({ workStart: e.target.value })}
+                          style={{ colorScheme: 'dark' }}
+                          className="w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12px] text-zinc-100 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[11.5px] font-medium text-zinc-300">下班时间</label>
+                        <input
+                          type="time"
+                          value={worklifeSettings.workEnd}
+                          onChange={(e) => void handleUpdateWorklife({ workEnd: e.target.value })}
+                          style={{ colorScheme: 'dark' }}
+                          className="w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12px] text-zinc-100 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 border-t border-white/[0.06] pt-3">
+                      <div>
+                        <div className="text-[12.5px] font-medium text-zinc-100">
+                          扣除午休时段（午休不计工时）
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-400">
+                          开启后将在日薪计算中自动扣除午休时段，午休期间已赚进度暂停跳动
+                        </div>
+                      </div>
+                      <ToggleSwitch
+                        checked={worklifeSettings.lunchBreakEnabled}
+                        onChange={(v) => void handleUpdateWorklife({ lunchBreakEnabled: v })}
+                      />
+                    </div>
+
+                    {worklifeSettings.lunchBreakEnabled && (
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-medium text-zinc-400">午休开始</label>
+                          <input
+                            type="time"
+                            value={worklifeSettings.lunchStart}
+                            onChange={(e) =>
+                              void handleUpdateWorklife({ lunchStart: e.target.value })
+                            }
+                            style={{ colorScheme: 'dark' }}
+                            className="w-full rounded-xl bg-black/50 px-3 py-1.5 font-mono-num text-[12px] text-zinc-100 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-medium text-zinc-400">午休结束</label>
+                          <input
+                            type="time"
+                            value={worklifeSettings.lunchEnd}
+                            onChange={(e) =>
+                              void handleUpdateWorklife({ lunchEnd: e.target.value })
+                            }
+                            style={{ colorScheme: 'dark' }}
+                            className="w-full rounded-xl bg-black/50 px-3 py-1.5 font-mono-num text-[12px] text-zinc-100 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Custom Workdays (Mon-Sun) */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <span className="font-medium text-zinc-300">自定义工作日</span>
+                      <span className="font-mono-num text-[10.5px] text-zinc-400">
+                        本月命中 {worklifeSnap.workDaysInMonth} 个工作日
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {weekdayButtons.map((day) => {
+                        const active =
+                          worklifeSettings.workDays.includes(day.value) ||
+                          (day.value === 7 && worklifeSettings.workDays.includes(0));
+                        return (
+                          <button
+                            key={day.value}
+                            type="button"
+                            onClick={() => handleToggleWorkDay(day.value)}
+                            className={`cursor-pointer rounded-xl py-2 text-[11.5px] font-medium ring-1 transition ${
+                              active
+                                ? 'bg-zinc-100 text-zinc-950 ring-zinc-100'
+                                : 'bg-black/40 text-zinc-400 ring-white/[0.08] hover:bg-white/[0.07] hover:text-zinc-200'
+                            }`}
+                          >
+                            {day.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Monthly Salary Input */}
+                  <div className="space-y-2 rounded-xl bg-black/30 p-3.5 ring-1 ring-white/[0.06]">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Coins className="h-3.5 w-3.5 text-emerald-300" />
+                        <label className="text-[12.5px] font-medium text-zinc-100">
+                          税前 / 税后月薪（元）
+                        </label>
+                      </div>
+                      <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-400/25">
+                        100% 纯本地计算，绝不联网上传
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="number"
+                        min={0}
+                        step={100}
+                        value={salaryInput}
+                        onChange={(e) => setSalaryInput(e.target.value)}
+                        onBlur={commitWorklifeSalary}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') e.currentTarget.blur();
+                        }}
+                        placeholder="10000"
+                        className="w-40 rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[13px] font-semibold text-zinc-100 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                      />
+                      <span className="font-mono-num text-[11.5px] text-zinc-400">
+                        本月折合日薪{' '}
+                        <span className="font-semibold text-emerald-300">
+                          {formatCurrency(worklifeSnap.dailySalary, 2)}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Cyber Wooden Fish Settings */}
+                  <div className="space-y-3 rounded-xl bg-black/30 p-3.5 ring-1 ring-white/[0.06]">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[15px]">🪵</span>
+                        <div>
+                          <div className="text-[12.5px] font-semibold text-zinc-100">
+                            赛博木鱼 · 累计功德{' '}
+                            <span className="font-mono-num text-amber-300">
+                              {worklifeSettings.woodenFishCount ?? 0}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-zinc-400">
+                            支持全局快捷键随时静音/轻柔敲鱼减压
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => void handleTestTapWoodenFish()}
+                        className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500/18 px-3 py-1.5 text-[11.5px] font-semibold text-amber-200 ring-1 ring-amber-400/30 transition hover:bg-amber-500/28 active:scale-95"
+                      >
+                        <span>🪵</span>
+                        <span>试敲一下</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-4 border-t border-white/[0.06] pt-3">
+                      <div className="flex items-center gap-2">
+                        <Volume2 className="h-3.5 w-3.5 text-zinc-400" />
+                        <span className="text-[12px] font-medium text-zinc-200">
+                          开启轻柔木鱼音效（Web Audio 纯本地合成）
+                        </span>
+                      </div>
+                      <ToggleSwitch
+                        checked={worklifeSettings.woodenFishSound}
+                        onChange={(v) => void handleUpdateWorklife({ woodenFishSound: v })}
+                      />
+                    </div>
+
+                    <div className="flex items-end gap-2.5 border-t border-white/[0.06] pt-3">
+                      <div className="flex-1 space-y-1.5">
+                        <label className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+                          <Keyboard className="h-3 w-3" />
+                          <span>全局敲木鱼快捷键</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={woodenFishShortcutInput}
+                          onChange={(e) => setWoodenFishShortcutInput(e.target.value)}
+                          placeholder="Alt+Shift+M"
+                          className="w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleSaveWoodenFishShortcut()}
+                        className="shrink-0 cursor-pointer whitespace-nowrap rounded-xl bg-zinc-100 px-3.5 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                      >
+                        应用快捷键
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
 

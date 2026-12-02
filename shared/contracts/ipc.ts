@@ -613,6 +613,31 @@ export interface CalendarEvent {
   allDay: boolean;
 }
 
+export interface WorkLifeSettings {
+  enabled: boolean;
+  workStart: string;
+  workEnd: string;
+  lunchBreakEnabled: boolean;
+  lunchStart: string;
+  lunchEnd: string;
+  /** 1 = Monday .. 7 = Sunday */
+  workDays: number[];
+  monthlySalary: number;
+  showEarnings: boolean;
+  hideInMeetingOrShare: boolean;
+  woodenFishSound: boolean;
+  woodenFishShortcut: string;
+  woodenFishCount: number;
+}
+
+export type PartialWorkLifeSettings = Partial<WorkLifeSettings>;
+
+export interface WoodenFishTapResult {
+  count: number;
+  phrase: string;
+  tappedAt: number;
+}
+
 export interface AppSettings {
   launchAtStartup: boolean;
   locale: 'zh-CN' | 'en-US';
@@ -630,6 +655,8 @@ export interface AppSettings {
   guard?: GuardSettings;
   /** Speech-to-Text settings for Meeting Notes (M16) */
   stt?: SttSettings;
+  /** WorkLife balance, salary pulse & cyber wooden fish settings (v1.0.6) */
+  worklife?: WorkLifeSettings;
 }
 
 export type PartialAppSettings = {
@@ -645,6 +672,7 @@ export type PartialAppSettings = {
   calendar?: PartialCalendarSettings;
   guard?: GuardSettings;
   stt?: PartialSttSettings;
+  worklife?: PartialWorkLifeSettings;
 };
 
 // ============================================================================
@@ -758,6 +786,9 @@ export const COMMANDS = {
   UPDATER_INSTALL: 'updater_install',
   UPDATER_GET_STATUS: 'updater_get_status',
 
+  // WorkLife & Cyber Wooden Fish (v1.0.6)
+  WORKLIFE_TAP_WOODEN_FISH: 'worklife_tap_wooden_fish',
+
   // Config & Keyring
   CONFIG_GET: 'config_get',
   CONFIG_UPDATE: 'config_update',
@@ -796,6 +827,7 @@ export const EVENTS = {
   MEETING_SUMMARY_PROGRESS: 'meeting://summary-progress',
   MEETING_MODEL_DOWNLOAD_PROGRESS: 'meeting://model-download-progress',
   UPDATER_PROGRESS: 'updater://progress',
+  WOODEN_FISH_TAPPED: 'worklife://wooden-fish-tapped',
 } as const;
 
 export type EventName = (typeof EVENTS)[keyof typeof EVENTS];
@@ -1103,6 +1135,10 @@ export interface CommandContractMap {
     args: Record<string, never>;
     result: UpdateDownloadProgress;
   };
+  [COMMANDS.WORKLIFE_TAP_WOODEN_FISH]: {
+    args: Record<string, never>;
+    result: WoodenFishTapResult;
+  };
   [COMMANDS.CONFIG_GET]: {
     args: Record<string, never>;
     result: AppSettings;
@@ -1147,4 +1183,5 @@ export interface EventPayloadMap {
   [EVENTS.MEETING_SUMMARY_PROGRESS]: MeetingSummaryProgress;
   [EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS]: OfflineModelStatus;
   [EVENTS.UPDATER_PROGRESS]: UpdateDownloadProgress;
+  [EVENTS.WOODEN_FISH_TAPPED]: WoodenFishTapResult;
 }

@@ -888,6 +888,43 @@ pub fn builtin_skills() -> Vec<SkillManifest> {
             shareable: Some(true),
             builtin: Some(true),
         },
+        SkillManifest {
+            schema: Some(SKILL_SCHEMA_URI.to_string()),
+            id: "builtin.work.report".to_string(),
+            version: "1.0.0".to_string(),
+            name: "周报 / 日报总结".to_string(),
+            icon: "list-todo".to_string(),
+            description:
+                "粘贴零散工作流水、备忘录或会议纪要，一键提炼可直接汇报的高情商结构化日报/周报"
+                    .to_string(),
+            accept_mime: vec!["text/*".to_string(), "text/markdown".to_string()],
+            executor: SkillExecutor {
+                executor_type: SkillExecutorType::LlmText,
+                model_tier: Some(SkillModelTier::Default),
+                model_override: None,
+                system_prompt: Some(
+                    "你是资深职场效率与汇报助手。请根据用户输入的零散工作流水、备忘录或会议纪要，自动判断素材时间跨度：\n\
+                    1) 若为单日工作流水，输出精炼**日报**（包含「今日已完成」「推进中」「明日计划」）；\n\
+                    2) 若为本周工作记录或会议汇总，输出**结构化周报**（包含「本周核心成果」「项目进度」「风险与卡点」「下周计划」）。\n\
+                    要求：去除空话套话，突出结果、关键进展与可量化产出，条理清晰、克制专业，格式适合直接复制到飞书 / 钉钉 / 企业微信汇报。"
+                        .to_string(),
+                ),
+                user_prompt_template: Some(
+                    "请自动判断以下工作记录/流水/会议纪要适合日报还是周报，并提炼成可直接汇报的结构化内容："
+                        .to_string(),
+                ),
+                transform_id: None,
+                temperature: Some(0.35),
+            },
+            output: SkillOutputConfig {
+                mode: SkillOutputMode::TextCard,
+                auto_copy: Some(false),
+                allow_paste_back: Some(true),
+            },
+            author: Some("IslandAI".to_string()),
+            shareable: Some(true),
+            builtin: Some(true),
+        },
     ]
 }
 
@@ -1150,7 +1187,7 @@ mod tests {
     #[test]
     fn builtin_skills_manifest_valid_and_complete() {
         let skills = builtin_skills();
-        assert_eq!(skills.len(), 6);
+        assert_eq!(skills.len(), 7);
         let ids: Vec<&str> = skills.iter().map(|s| s.id.as_str()).collect();
         assert!(ids.contains(&"builtin.image.luxury-prompt"));
         assert!(ids.contains(&"builtin.image.ocr"));
@@ -1158,6 +1195,7 @@ mod tests {
         assert!(ids.contains(&"builtin.text.polish"));
         assert!(ids.contains(&"builtin.text.translate"));
         assert!(ids.contains(&"builtin.text.todos"));
+        assert!(ids.contains(&"builtin.work.report"));
 
         for skill in &skills {
             assert!(!skill.name.is_empty());
@@ -1166,6 +1204,32 @@ mod tests {
             assert_eq!(skill.version, "1.0.0");
             assert!(skill.executor.user_prompt_template.is_some());
         }
+    }
+
+    #[test]
+    fn builtin_work_report_skill_exists() {
+        let skills = builtin_skills();
+        let report = skills
+            .into_iter()
+            .find(|s| s.id == "builtin.work.report")
+            .expect("builtin.work.report skill must exist");
+
+        assert_eq!(report.name, "周报 / 日报总结");
+        assert_eq!(report.icon, "list-todo");
+        assert_eq!(
+            report.accept_mime,
+            vec!["text/*".to_string(), "text/markdown".to_string()]
+        );
+        assert_eq!(report.executor.executor_type, SkillExecutorType::LlmText);
+        assert_eq!(report.executor.model_tier, Some(SkillModelTier::Default));
+        assert_eq!(report.executor.temperature, Some(0.35));
+        assert_eq!(report.output.mode, SkillOutputMode::TextCard);
+        assert_eq!(report.output.auto_copy, Some(false));
+        assert_eq!(report.output.allow_paste_back, Some(true));
+        assert_eq!(report.builtin, Some(true));
+        let sys_prompt = report.executor.system_prompt.as_deref().unwrap_or("");
+        assert!(sys_prompt.contains("日报"));
+        assert!(sys_prompt.contains("周报"));
     }
 
     #[test]

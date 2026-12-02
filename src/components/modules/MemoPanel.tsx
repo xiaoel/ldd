@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  FileText,
+  Loader2,
   Pencil,
   Pin,
   Plus,
@@ -18,6 +20,7 @@ import { useMemoStore } from '@/stores/memo-store';
 import { useIslandStore } from '@/stores/island-store';
 import { invokeCommand } from '@/lib/tauri-bridge';
 import { copyToClipboard, formatElapsed } from '@/lib/format';
+import { generateWeeklyWorkReport } from '@/lib/work-report';
 import { MarkdownContent } from '@/components/common/MarkdownContent';
 
 export function MemoPanel() {
@@ -40,6 +43,7 @@ export function MemoPanel() {
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [generatingReport, setGeneratingReport] = useState(false);
 
   const topInputRef = useRef<HTMLInputElement | null>(null);
   const editorContainerRef = useRef<HTMLDivElement | null>(null);
@@ -182,6 +186,27 @@ export function MemoPanel() {
     }
   };
 
+  const handleGenerateReport = async () => {
+    if (generatingReport) return;
+    setGeneratingReport(true);
+    try {
+      await generateWeeklyWorkReport({ source: 'memo' });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '生成周报失败');
+      pushNotification({
+        id: `memo_report_err_${Date.now()}`,
+        title: '生成周报/日报失败',
+        body: msg,
+        tone: 'warn',
+        createdAt: Date.now(),
+      });
+    } finally {
+      if (mountedRef.current) {
+        setGeneratingReport(false);
+      }
+    }
+  };
+
   const handleCopy = async (item: MemoItem) => {
     const text =
       item.content && item.content.trim() !== item.title.trim()
@@ -291,6 +316,21 @@ export function MemoPanel() {
               <span>搜索</span>
             </>
           )}
+        </button>
+
+        <button
+          type="button"
+          disabled={generatingReport}
+          onClick={() => void handleGenerateReport()}
+          title="汇总本周备忘录与会议纪要，一键生成 Markdown 周报/日报"
+          className="flex h-[28px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-xl bg-amber-400/15 px-2.5 text-[10.5px] font-medium text-amber-200 ring-1 ring-amber-400/30 transition hover:bg-amber-400/25 disabled:cursor-wait disabled:opacity-55"
+        >
+          {generatingReport ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <FileText className="h-3 w-3" />
+          )}
+          <span>周报/日报</span>
         </button>
       </div>
 

@@ -21,6 +21,7 @@ import { isMeetingImminent, useCalendarStore } from '@/stores/calendar-store';
 import { useMeetingStore } from '@/stores/meeting-store';
 import { invokeCommand } from '@/lib/tauri-bridge';
 import { useHitBoxSync } from '@/lib/hit-box';
+import { DEFAULT_WORKLIFE_SETTINGS } from '@/lib/worklife';
 import { CompactView } from './CompactView';
 import { SplitSatellite } from './SplitSatellite';
 import { LyricStrip } from './LyricStrip';
@@ -55,8 +56,11 @@ export function IslandApp() {
   const isResultVisible = useSkillStore((s) => s.isResultVisible);
   const settings = useSettingsStore((s) => s.settings);
 
-  // Teleprompter state
+  // Teleprompter & AV privacy state
   const teleprompterMode = useTeleprompterStore((s) => s.mode);
+  const isTeleprompterOpen = useTeleprompterStore((s) => s.isOpen);
+  const captureProtected = useTeleprompterStore((s) => s.captureProtected);
+  const avState = useTeleprompterStore((s) => s.avState);
   const isEditingScript = useTeleprompterStore((s) => s.isEditingScript);
   const meetingPromptVisible = useTeleprompterStore((s) => s.meetingPromptVisible);
   const meetingAppName = useTeleprompterStore((s) => s.meetingAppName);
@@ -88,6 +92,7 @@ export function IslandApp() {
   const pomoTotalSec = useSystemStore((s) => s.pomoTotalSec);
   const mirrorOpen = useSystemStore((s) => s.mirrorOpen);
   const setMirrorOpen = useSystemStore((s) => s.setMirrorOpen);
+  const woodenFishBubble = useSystemStore((s) => s.woodenFishBubble);
 
   // Companion state
   const activityLevel = useCompanionStore((s) => s.activityLevel);
@@ -210,6 +215,17 @@ export function IslandApp() {
     mode !== 'drag_morph' &&
     !showResultCard;
 
+  const worklife = settings.worklife ?? DEFAULT_WORKLIFE_SETTINGS;
+  const isWorklifePrivacyHidden = Boolean(
+    worklife.hideInMeetingOrShare &&
+      (avState.cameraActive ||
+        avState.micActive ||
+        isTeleprompterOpen ||
+        captureProtected === true ||
+        meetingRecorder.isRecording),
+  );
+  const showWorklifeCompact = worklife.enabled && !isWorklifePrivacyHidden;
+
   const companionMood = deriveCompanionMood({
     hasPendingApproval: approvalQueue.length > 0,
     hasErrorAgent,
@@ -264,7 +280,9 @@ export function IslandApp() {
             ? 316
             : activeTab === 'memo'
               ? 292
-              : 284,
+              : activeTab === 'media'
+                ? 308
+                : 284,
         borderRadius: 26,
       };
     }
@@ -282,6 +300,13 @@ export function IslandApp() {
     }
     if (media || primaryAgent || pomoRunning || isSkillRunning) {
       return { width: 244, height: 36, borderRadius: 999 };
+    }
+    if (showWorklifeCompact) {
+      return {
+        width: isHovered ? 268 : 254,
+        height: 36,
+        borderRadius: 999,
+      };
     }
     return {
       width: isHovered ? 228 : 216,
@@ -417,11 +442,19 @@ export function IslandApp() {
     }
   };
 
+  const showWoodenFishBubble =
+    Boolean(woodenFishBubble) &&
+    mode !== 'modal' &&
+    mode !== 'drag_morph' &&
+    !showResultCard &&
+    !showMeetingPrompt;
+
   const showPettingBubble =
     Boolean(pettingBubble) &&
     (mode === 'compact' || mode === 'split') &&
     !showResultCard &&
-    !showMeetingPrompt;
+    !showMeetingPrompt &&
+    !showWoodenFishBubble;
 
   const showFloatingLyrics =
     (mode === 'compact' || mode === 'split') &&
@@ -429,6 +462,7 @@ export function IslandApp() {
     !showResultCard &&
     !showMeetingPrompt &&
     !showPettingBubble &&
+    !showWoodenFishBubble &&
     !notification &&
     !hud &&
     Boolean(media?.lyricLine);
@@ -577,6 +611,8 @@ export function IslandApp() {
                   companionMood={companionMood}
                   hydrateSuggested={hydrateSuggested}
                   onPetCompanion={() => void petCompanion(companionMood)}
+                  worklife={worklife}
+                  worklifePrivacyHidden={isWorklifePrivacyHidden}
                 />
               </motion.div>
             )}
@@ -671,6 +707,26 @@ export function IslandApp() {
         )}
       </AnimatePresence>
 
+      {/* Cyber Wooden Fish Floating Merit Bubble (strictly pointer-events-none) */}
+      <AnimatePresence>
+        {showWoodenFishBubble && woodenFishBubble && (
+          <motion.div
+            key={`fish-bubble-${woodenFishBubble.id}`}
+            initial={{ opacity: 0, y: 6, scale: 0.92 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.94 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            className="pointer-events-none mt-1.5 flex items-center gap-1.5 rounded-full bg-black/88 px-3 py-1 text-[11px] font-medium text-amber-200 ring-1 ring-amber-400/30 shadow-[0_8px_22px_rgba(0,0,0,0.65)]"
+          >
+            <span>🪵</span>
+            <span className="font-semibold text-amber-100">{woodenFishBubble.phrase}</span>
+            <span className="font-mono-num text-[10px] text-amber-300/80">
+              · 功德 {woodenFishBubble.count}
+            </span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Cyber Companion Petting Micro-Bubble (strictly pointer-events-none) */}
       <AnimatePresence>
         {showPettingBubble && (
@@ -688,7 +744,7 @@ export function IslandApp() {
       </AnimatePresence>
 
       {/* Subtle floating single-line lyrics (strictly pointer-events-none) */}
-      {!showResultCard && !showMeetingPrompt && !showPettingBubble && (
+      {!showResultCard && !showMeetingPrompt && !showPettingBubble && !showWoodenFishBubble && (
         <LyricStrip lyricLine={media?.lyricLine} visible={showFloatingLyrics} />
       )}
     </div>

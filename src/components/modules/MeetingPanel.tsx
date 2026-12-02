@@ -34,6 +34,7 @@ import { useIslandStore } from '@/stores/island-store';
 import { invokeCommand, openSettingsWindow } from '@/lib/tauri-bridge';
 import { copyToClipboard, formatBytes, formatDuration } from '@/lib/format';
 import { getOfflineSttModelMeta } from '@/lib/stt-models';
+import { generateWeeklyWorkReport } from '@/lib/work-report';
 import { MarkdownContent } from '@/components/common/MarkdownContent';
 
 function formatMeetingClock(seconds: number): string {
@@ -156,6 +157,8 @@ export function MeetingPanel() {
     recorder.isRecording ? recorder.sttMode : (sttSettings?.mode ?? 'cloud'),
   );
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [mergeMemosInReport, setMergeMemosInReport] = useState(true);
+  const [generatingReport, setGeneratingReport] = useState(false);
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
@@ -310,6 +313,31 @@ export function MeetingPanel() {
     }
   };
 
+  const handleWeeklyReport = async () => {
+    if (generatingReport) return;
+    setGeneratingReport(true);
+    try {
+      await generateWeeklyWorkReport({
+        source: 'meeting',
+        includeMemos: mergeMemosInReport,
+        includeMeetings: true,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '生成周报失败');
+      pushNotification({
+        id: `meeting_report_err_${Date.now()}`,
+        title: '生成本周周报失败',
+        body: msg,
+        tone: 'warn',
+        createdAt: Date.now(),
+      });
+    } finally {
+      if (mountedRef.current) {
+        setGeneratingReport(false);
+      }
+    }
+  };
+
   const detailNote: MeetingNote | null = selectedNoteId
     ? activeNote?.id === selectedNoteId
       ? activeNote
@@ -358,6 +386,40 @@ export function MeetingPanel() {
             )}
           </button>
         </div>
+
+        {/* History Weekly Report Shortcut */}
+        {subTab === 'history' && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setMergeMemosInReport((v) => !v)}
+              title="切换是否在生成周报时一并合并本周备忘录"
+              className={`flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[10px] font-medium ring-1 transition ${
+                mergeMemosInReport
+                  ? 'bg-white/[0.1] text-zinc-200 ring-white/15'
+                  : 'bg-black/35 text-zinc-500 ring-white/[0.06] hover:text-zinc-300'
+              }`}
+            >
+              {mergeMemosInReport && <Check className="h-2.5 w-2.5 text-emerald-400" />}
+              <span>含备忘</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={generatingReport}
+              onClick={() => void handleWeeklyReport()}
+              title="一键汇总本周会议纪要（及备忘录）生成 Markdown 周报"
+              className="flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg bg-amber-400/15 px-2.5 py-1 text-[10.5px] font-medium text-amber-200 ring-1 ring-amber-400/30 transition hover:bg-amber-400/25 disabled:cursor-wait disabled:opacity-55"
+            >
+              {generatingReport ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Sparkles className="h-3 w-3" />
+              )}
+              <span>本周转周报</span>
+            </button>
+          </div>
+        )}
 
         {/* Mode Quick Toggles (Audio Source + STT Engine) */}
         {subTab === 'live' && (

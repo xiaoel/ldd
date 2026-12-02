@@ -39,9 +39,14 @@ import {
   type TeleprompterScriptPayload,
   type UpdateDownloadProgress,
   type UpdateInfo,
+  type WoodenFishTapResult,
+  type WorkLifeSettings,
 } from '@contracts/ipc';
 import { guessKindFromMime, guessMimeFromName } from './format';
 import { getOfflineSttModelMeta, type OfflineSttModelId } from './stt-models';
+import { DEFAULT_WORKLIFE_SETTINGS } from './worklife';
+
+export { DEFAULT_WORKLIFE_SETTINGS };
 
 export type UnlistenFn = () => void;
 
@@ -267,6 +272,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   },
   guard: structuredClone(DEFAULT_GUARD_SETTINGS),
   stt: structuredClone(DEFAULT_STT_SETTINGS),
+  worklife: structuredClone(DEFAULT_WORKLIFE_SETTINGS),
 };
 
 export const DEFAULT_TELEPROMPTER_SCRIPT: TeleprompterScriptPayload = {
@@ -364,6 +370,19 @@ export const BUILTIN_MOCK_SKILLS: SkillManifest[] = [
     shareable: true,
     builtin: true,
   },
+  {
+    id: 'builtin.work.report',
+    version: '1.0.0',
+    name: '周报 / 日报一键生成',
+    icon: 'file-text',
+    description: '自动汇总备忘录与会议纪要，输出结构化 Markdown 工作周报/日报',
+    acceptMime: ['text/plain', 'text/markdown', 'text/*'],
+    executor: { type: 'llm_text', modelTier: 'default' },
+    output: { mode: 'text_card', autoCopy: false, allowPasteBack: true },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
 ];
 
 function loadMockSettings(): AppSettings {
@@ -380,6 +399,7 @@ function loadMockSettings(): AppSettings {
       calendar: { ...DEFAULT_APP_SETTINGS.calendar, ...(parsed.calendar ?? {}) },
       guard: { ...DEFAULT_GUARD_SETTINGS, ...(parsed.guard ?? {}) },
       stt: { ...DEFAULT_STT_SETTINGS, ...(parsed.stt ?? {}) },
+      worklife: { ...DEFAULT_WORKLIFE_SETTINGS, ...(parsed.worklife ?? {}) },
     };
   } catch {
     return structuredClone(DEFAULT_APP_SETTINGS);
@@ -545,7 +565,7 @@ let mockModelDownloadTimer: number | null = null;
 let mockUpdaterTimer: number | null = null;
 
 let mockUpdateInfo: UpdateInfo = {
-  currentVersion: '1.0.5',
+  currentVersion: '1.0.6',
   latestVersion: '1.1.0',
   hasUpdate: true,
   releaseName: 'IslandAI v1.1.0 — 备忘录、会议纪要与一键更新',
@@ -820,6 +840,15 @@ function runMockSkillExecution(skillId: string, inputs: ShelfItem[]): { runId: s
       `1. [高优] 完成 Windows 真机拖拽磁吸与 OLE 拖出冒烟验证\n` +
       `2. [常规] 在 Claude Code 中接入本地 MCP Server 并演练高危审批流\n` +
       `3. [后续] 录制 15 秒五态丝滑形变实机展示视频`,
+    'builtin.work.report':
+      `## 本周工作周报（自动汇总）\n\n` +
+      `### 核心进展与交付\n` +
+      `- **IslandAI v1.0.6 打工人护航**：完成下班倒计时、实时日薪进账测算与开会防社死自动隐身。\n` +
+      `- **赛博木鱼 & 情绪价值**：接入纯 Web Audio 温润敲击音效与全局快捷键飘字。\n` +
+      `- **备忘 & 会议联动**：打通近 7 天备忘录与会议纪要一键汇总生成周报闭环。\n\n` +
+      `### 下周计划\n` +
+      `- [ ] 完成客户端打包回归验收与更新渠道联调\n` +
+      `- [ ] 跟进周会待办事项并同步相关干系人`,
   };
 
   const fullText =
@@ -1981,6 +2010,29 @@ async function handleMockCommand<K extends CommandName>(
       return undefined as CommandContractMap[K]['result'];
     }
 
+    case COMMANDS.WORKLIFE_TAP_WOODEN_FISH: {
+      const phrases = ['功德+1', '血压-1', '耐心+1', '烦恼-1', 'Bug-1', '灵感+1'];
+      const currentWorklife: WorkLifeSettings =
+        mockSettings.worklife ?? structuredClone(DEFAULT_WORKLIFE_SETTINGS);
+      const nextCount = (currentWorklife.woodenFishCount ?? 0) + 1;
+      const phrase = phrases[(nextCount - 1) % phrases.length];
+      mockSettings = {
+        ...mockSettings,
+        worklife: {
+          ...currentWorklife,
+          woodenFishCount: nextCount,
+        },
+      };
+      persistMockSettings();
+      const result: WoodenFishTapResult = {
+        count: nextCount,
+        phrase,
+        tappedAt: Date.now(),
+      };
+      void emitBridgeEvent(EVENTS.WOODEN_FISH_TAPPED, result);
+      return result as CommandContractMap[K]['result'];
+    }
+
     case COMMANDS.CONFIG_GET:
       return structuredClone(mockSettings) as CommandContractMap[K]['result'];
 
@@ -2001,6 +2053,9 @@ async function handleMockCommand<K extends CommandName>(
         stt: patch.stt
           ? { ...(mockSettings.stt ?? DEFAULT_STT_SETTINGS), ...patch.stt }
           : (mockSettings.stt ?? structuredClone(DEFAULT_STT_SETTINGS)),
+        worklife: patch.worklife
+          ? { ...(mockSettings.worklife ?? DEFAULT_WORKLIFE_SETTINGS), ...patch.worklife }
+          : (mockSettings.worklife ?? structuredClone(DEFAULT_WORKLIFE_SETTINGS)),
       };
       persistMockSettings();
       return structuredClone(mockSettings) as CommandContractMap[K]['result'];

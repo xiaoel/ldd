@@ -286,11 +286,7 @@ impl Storage {
         settings
     }
 
-    fn load_settings_raw(&self) -> Result<AppSettings, String> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| "Database lock poisoned".to_string())?;
+    fn load_settings_raw_with_conn(conn: &Connection) -> Result<AppSettings, String> {
         let raw: Option<String> = conn
             .query_row(
                 "SELECT value_json FROM settings WHERE key = 'app_settings'",
@@ -308,7 +304,7 @@ impl Storage {
         }
     }
 
-    pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
+    fn save_settings_with_conn(conn: &Connection, settings: &AppSettings) -> Result<(), String> {
         // Never persist runtime keyring flag or any secret into SQLite.
         let mut sanitized = settings.clone();
         sanitized.llm.has_api_key = false;
@@ -316,10 +312,6 @@ impl Storage {
 
         let json = serde_json::to_string(&sanitized)
             .map_err(|e| format!("Failed to serialize settings: {e}"))?;
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| "Database lock poisoned".to_string())?;
         conn.execute(
             "INSERT INTO settings (key, value_json, updated_at)
              VALUES ('app_settings', ?1, ?2)
@@ -328,6 +320,33 @@ impl Storage {
         )
         .map_err(|e| format!("Failed to save settings: {e}"))?;
         Ok(())
+    }
+
+    fn load_settings_raw(&self) -> Result<AppSettings, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        Self::load_settings_raw_with_conn(&conn)
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        Self::save_settings_with_conn(&conn, settings)
+    }
+
+    pub fn increment_wooden_fish_count(&self) -> Result<u64, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let mut settings = Self::load_settings_raw_with_conn(&conn).unwrap_or_default();
+        settings.worklife.wooden_fish_count = settings.worklife.wooden_fish_count.saturating_add(1);
+        Self::save_settings_with_conn(&conn, &settings)?;
+        Ok(settings.worklife.wooden_fish_count)
     }
 
     // ------------------------------------------------------------------------
@@ -1564,6 +1583,20 @@ mod tests {
             .unwrap();
         let updated = storage.get_cached_lyrics("song||artist").unwrap().unwrap();
         assert!((updated.3 - 245.5).abs() < 1e-6);
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn increment_wooden_fish_count_persists_across_loads() {
+        let dir = std::env::temp_dir().join(format!("island_storage_wf_{}", uuid::Uuid::new_v4()));
+        let storage = Storage::open_in_memory(dir.clone()).unwrap();
+
+        assert_eq!(storage.load_settings().worklife.wooden_fish_count, 0);
+        assert_eq!(storage.increment_wooden_fish_count().unwrap(), 1);
+        assert_eq!(storage.increment_wooden_fish_count().unwrap(), 2);
+        assert_eq!(storage.load_settings().worklife.wooden_fish_count, 2);
 
         drop(storage);
         let _ = std::fs::remove_dir_all(&dir);

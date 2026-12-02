@@ -2,19 +2,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
+use rand::seq::SliceRandom;
 use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tracing::{info, warn};
 
 use crate::models::{
-    today_start_millis, AgentTaskState, AppSettings, ApprovalDecision, AvDeviceState, CalendarEvent,
-    ClipboardItem, DailyStatsSummary, DisplayMetrics, ForegroundContext, GuardIngestPayload,
-    GuardMessage, GuardMessagePriority, GuardSummaryResponse, HitRect, McpConnectionInfo,
-    MediaCommand, MediaControlAction, MediaSnapshot, MeetingAudioSource, MeetingNote,
-    MeetingRecorderState, MeetingSummarizeResponse, MemoItem, OfflineModelStatus,
+    now_millis, today_start_millis, AgentTaskState, AppSettings, ApprovalDecision, AvDeviceState,
+    CalendarEvent, ClipboardItem, DailyStatsSummary, DisplayMetrics, ForegroundContext,
+    GuardIngestPayload, GuardMessage, GuardMessagePriority, GuardSummaryResponse, HitRect,
+    McpConnectionInfo, MediaCommand, MediaControlAction, MediaSnapshot, MeetingAudioSource,
+    MeetingNote, MeetingRecorderState, MeetingSummarizeResponse, MemoItem, OfflineModelStatus,
     PartialAppSettings, QuickAskRequest, QuickAskResponse, ShelfItem, SkillExecuteResponse,
     SkillExportResult, SkillImportResult, SkillManifest, SttMode, SystemMetrics,
     TeleprompterAssistMode, TeleprompterAssistResponse, TeleprompterScriptPayload,
-    UpdateDownloadProgress, UpdateInfo,
+    UpdateDownloadProgress, UpdateInfo, WoodenFishTapResult,
 };
 use crate::state::AppState;
 
@@ -594,6 +595,66 @@ pub fn config_get(state: State<'_, AppState>) -> AppSettings {
     settings
 }
 
+type ShortcutRebindFn =
+    fn(&AppHandle, Option<&str>, &str, crate::events::EventBus) -> Result<(), String>;
+
+fn apply_shortcut_rebinds(
+    app: &AppHandle,
+    slots: &[(&str, &str, ShortcutRebindFn)],
+    events: &crate::events::EventBus,
+) -> Result<(), String> {
+    if slots.is_empty() {
+        return Ok(());
+    }
+
+    let has_cross_swap = slots.iter().enumerate().any(|(i, (_, new_i, _))| {
+        slots
+            .iter()
+            .enumerate()
+            .any(|(j, (old_j, _, _))| i != j && new_i.eq_ignore_ascii_case(old_j))
+    });
+
+    if has_cross_swap {
+        for (old_sc, _, rebind) in slots {
+            let _ = rebind(app, Some(old_sc), "", events.clone());
+        }
+        for (idx, (_, new_sc, rebind)) in slots.iter().enumerate() {
+            if let Err(err) = rebind(app, None, new_sc, events.clone()) {
+                for (_, prev_new, prev_rebind) in &slots[..idx] {
+                    let _ = prev_rebind(app, Some(prev_new), "", events.clone());
+                }
+                for (old_sc, _, orig_rebind) in slots {
+                    let _ = orig_rebind(app, None, old_sc, events.clone());
+                }
+                return Err(err);
+            }
+        }
+    } else {
+        for (idx, (old_sc, new_sc, rebind)) in slots.iter().enumerate() {
+            if let Err(err) = rebind(app, Some(old_sc), new_sc, events.clone()) {
+                for (prev_old, prev_new, prev_rebind) in &slots[..idx] {
+                    let _ = prev_rebind(app, Some(prev_new), prev_old, events.clone());
+                }
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rollback_shortcut_rebinds(
+    app: &AppHandle,
+    slots: &[(&str, &str, ShortcutRebindFn)],
+    events: &crate::events::EventBus,
+) {
+    for (_, new_sc, rebind) in slots {
+        let _ = rebind(app, Some(new_sc), "", events.clone());
+    }
+    for (old_sc, _, rebind) in slots {
+        let _ = rebind(app, None, old_sc, events.clone());
+    }
+}
+
 #[tauri::command]
 pub fn config_update(
     patch: PartialAppSettings,
@@ -603,6 +664,7 @@ pub fn config_update(
     let mut settings = state.storage.load_settings();
     let old_teleprompter_shortcut = settings.teleprompter_shortcut.clone();
     let old_quick_ask_shortcut = settings.quick_ask_shortcut.clone();
+    let old_wooden_fish_shortcut = settings.worklife.wooden_fish_shortcut.clone();
     let layout_changed = patch.layout.is_some();
     let capture_changed = patch
         .teleprompter
@@ -613,110 +675,48 @@ pub fn config_update(
 
     let tp_norm = settings.teleprompter_shortcut.trim().to_ascii_lowercase();
     let qa_norm = settings.quick_ask_shortcut.trim().to_ascii_lowercase();
+    let wf_norm = settings
+        .worklife
+        .wooden_fish_shortcut
+        .trim()
+        .to_ascii_lowercase();
     if !tp_norm.is_empty() && tp_norm == qa_norm {
         return Err("隐形提词器与 AI 闪念快捷键不能相同，请设置不同的组合键".to_string());
     }
-
-    let tp_changed = settings.teleprompter_shortcut != old_teleprompter_shortcut;
-    let qa_changed = settings.quick_ask_shortcut != old_quick_ask_shortcut;
-    let shortcuts_cross_swap = tp_changed
-        && qa_changed
-        && (settings
-            .teleprompter_shortcut
-            .eq_ignore_ascii_case(&old_quick_ask_shortcut)
-            || settings
-                .quick_ask_shortcut
-                .eq_ignore_ascii_case(&old_teleprompter_shortcut));
-
-    let rollback_shortcuts = |app_ref: &AppHandle,
-                              cur_tp: &str,
-                              cur_qa: &str,
-                              events: crate::events::EventBus| {
-        let _ = crate::rebind_teleprompter_shortcut(app_ref, Some(cur_tp), "", events.clone());
-        let _ = crate::rebind_quick_ask_shortcut(app_ref, Some(cur_qa), "", events.clone());
-        let _ = crate::rebind_teleprompter_shortcut(
-            app_ref,
-            None,
-            &old_teleprompter_shortcut,
-            events.clone(),
+    if !wf_norm.is_empty() && (wf_norm == tp_norm || wf_norm == qa_norm) {
+        return Err(
+            "赛博木鱼快捷键不能与隐形提词器或 AI 闪念快捷键相同，请设置不同的组合键".to_string(),
         );
-        let _ = crate::rebind_quick_ask_shortcut(app_ref, None, &old_quick_ask_shortcut, events);
-    };
-
-    if shortcuts_cross_swap {
-        let _ = crate::rebind_teleprompter_shortcut(
-            &app,
-            Some(&old_teleprompter_shortcut),
-            "",
-            state.events.clone(),
-        );
-        let _ = crate::rebind_quick_ask_shortcut(
-            &app,
-            Some(&old_quick_ask_shortcut),
-            "",
-            state.events.clone(),
-        );
-        if let Err(err) = crate::rebind_teleprompter_shortcut(
-            &app,
-            None,
-            &settings.teleprompter_shortcut,
-            state.events.clone(),
-        ) {
-            rollback_shortcuts(&app, "", "", state.events.clone());
-            return Err(err);
-        }
-        if let Err(err) = crate::rebind_quick_ask_shortcut(
-            &app,
-            None,
-            &settings.quick_ask_shortcut,
-            state.events.clone(),
-        ) {
-            rollback_shortcuts(
-                &app,
-                &settings.teleprompter_shortcut,
-                "",
-                state.events.clone(),
-            );
-            return Err(err);
-        }
-    } else {
-        if tp_changed {
-            crate::rebind_teleprompter_shortcut(
-                &app,
-                Some(&old_teleprompter_shortcut),
-                &settings.teleprompter_shortcut,
-                state.events.clone(),
-            )?;
-        }
-
-        if qa_changed {
-            if let Err(err) = crate::rebind_quick_ask_shortcut(
-                &app,
-                Some(&old_quick_ask_shortcut),
-                &settings.quick_ask_shortcut,
-                state.events.clone(),
-            ) {
-                if tp_changed {
-                    let _ = crate::rebind_teleprompter_shortcut(
-                        &app,
-                        Some(&settings.teleprompter_shortcut),
-                        &old_teleprompter_shortcut,
-                        state.events.clone(),
-                    );
-                }
-                return Err(err);
-            }
-        }
     }
 
+    let mut shortcut_slots: Vec<(&str, &str, ShortcutRebindFn)> = Vec::new();
+    if settings.teleprompter_shortcut != old_teleprompter_shortcut {
+        shortcut_slots.push((
+            &old_teleprompter_shortcut,
+            &settings.teleprompter_shortcut,
+            crate::rebind_teleprompter_shortcut,
+        ));
+    }
+    if settings.quick_ask_shortcut != old_quick_ask_shortcut {
+        shortcut_slots.push((
+            &old_quick_ask_shortcut,
+            &settings.quick_ask_shortcut,
+            crate::rebind_quick_ask_shortcut,
+        ));
+    }
+    if settings.worklife.wooden_fish_shortcut != old_wooden_fish_shortcut {
+        shortcut_slots.push((
+            &old_wooden_fish_shortcut,
+            &settings.worklife.wooden_fish_shortcut,
+            crate::rebind_wooden_fish_shortcut,
+        ));
+    }
+
+    apply_shortcut_rebinds(&app, &shortcut_slots, &state.events)?;
+
     if let Err(err) = state.storage.save_settings(&settings) {
-        if tp_changed || qa_changed {
-            rollback_shortcuts(
-                &app,
-                &settings.teleprompter_shortcut,
-                &settings.quick_ask_shortcut,
-                state.events.clone(),
-            );
+        if !shortcut_slots.is_empty() {
+            rollback_shortcut_rebinds(&app, &shortcut_slots, &state.events);
         }
         return Err(err);
     }
@@ -882,6 +882,51 @@ pub fn stt_delete_offline_model(
 }
 
 // ============================================================================
+// WorkLife Balance & Cyber Wooden Fish (v1.0.6)
+// ============================================================================
+
+const WOODEN_FISH_PHRASES: &[&str] = &[
+    "功德 +1",
+    "Bug -1",
+    "需求冻结 +1",
+    "带薪发呆 +1",
+    "准点下班 +1",
+    "线上零故障 +1",
+    "甲方秒过 +1",
+    "情绪稳定 +1",
+    "头发浓密 +1",
+    "早日暴富 +1",
+    "沟通零内耗 +1",
+    "编译一次过 +1",
+];
+
+pub(crate) fn tap_wooden_fish_and_emit(
+    storage: &crate::core::storage::Storage,
+    events: &crate::events::EventBus,
+) -> Result<WoodenFishTapResult, String> {
+    let count = storage.increment_wooden_fish_count()?;
+    let phrase = WOODEN_FISH_PHRASES
+        .choose(&mut rand::thread_rng())
+        .copied()
+        .unwrap_or("功德 +1")
+        .to_string();
+    let result = WoodenFishTapResult {
+        count,
+        phrase,
+        tapped_at: now_millis(),
+    };
+    events.emit_wooden_fish_tapped(result.clone());
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn worklife_tap_wooden_fish(
+    state: State<'_, AppState>,
+) -> Result<WoodenFishTapResult, String> {
+    tap_wooden_fish_and_emit(&state.storage, &state.events)
+}
+
+// ============================================================================
 // GitHub Releases Auto-Updater (M17)
 // ============================================================================
 
@@ -1011,5 +1056,32 @@ mod tests {
         let oversized = vec![0u8; MAX_SCREENSHOT_PNG_BYTES + 1];
         assert!(validate_screenshot_png(&oversized).is_err());
         assert!(validate_screenshot_png(&PNG_HEADER).is_ok());
+    }
+
+    #[test]
+    fn tap_wooden_fish_increments_persists_and_emits_event() {
+        let dir = std::env::temp_dir().join(format!("island_cmd_wf_{}", uuid::Uuid::new_v4()));
+        let storage = crate::core::storage::Storage::open_in_memory(dir.clone()).unwrap();
+        let (events, log) = crate::events::EventBus::memory();
+
+        let first = tap_wooden_fish_and_emit(&storage, &events).unwrap();
+        assert_eq!(first.count, 1);
+        assert!(WOODEN_FISH_PHRASES.contains(&first.phrase.as_str()));
+        assert!(first.tapped_at > 0);
+
+        let second = tap_wooden_fish_and_emit(&storage, &events).unwrap();
+        assert_eq!(second.count, 2);
+        assert_eq!(storage.load_settings().worklife.wooden_fish_count, 2);
+
+        let guard = log.lock().unwrap();
+        assert_eq!(guard.len(), 2);
+        assert_eq!(guard[0].0, crate::events::EVENT_WOODEN_FISH_TAPPED);
+        assert_eq!(guard[0].1["count"], 1);
+        assert_eq!(guard[1].0, crate::events::EVENT_WOODEN_FISH_TAPPED);
+        assert_eq!(guard[1].1["count"], 2);
+        drop(guard);
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

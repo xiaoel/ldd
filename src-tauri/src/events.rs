@@ -12,7 +12,7 @@ use crate::models::{
     MeetingRecorderState, MeetingSummaryProgress, MeetingTranscriptUpdatedPayload,
     NativeDropPayload, OfflineModelStatus, QuickAskProgress, QuickAskTogglePayload,
     SkillExecutionResult, SkillManifest, SystemMetrics, TeleprompterAssistProgress,
-    TeleprompterTogglePayload, UpdateDownloadProgress,
+    TeleprompterTogglePayload, UpdateDownloadProgress, WoodenFishTapResult,
 };
 
 pub const EVENT_DRAG_WAKE: &str = "island://drag-wake";
@@ -44,6 +44,7 @@ pub const EVENT_MEETING_TRANSCRIPT_UPDATED: &str = "meeting://transcript-updated
 pub const EVENT_MEETING_SUMMARY_PROGRESS: &str = "meeting://summary-progress";
 pub const EVENT_MEETING_MODEL_DOWNLOAD_PROGRESS: &str = "meeting://model-download-progress";
 pub const EVENT_UPDATER_PROGRESS: &str = "updater://progress";
+pub const EVENT_WOODEN_FISH_TAPPED: &str = "worklife://wooden-fish-tapped";
 
 #[cfg(test)]
 pub type MemoryEventLog = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
@@ -200,5 +201,9 @@ impl EventBus {
 
     pub fn emit_updater_progress(&self, payload: UpdateDownloadProgress) {
         self.emit_raw(EVENT_UPDATER_PROGRESS, payload);
+    }
+
+    pub fn emit_wooden_fish_tapped(&self, payload: WoodenFishTapResult) {
+        self.emit_raw(EVENT_WOODEN_FISH_TAPPED, payload);
     }
 }

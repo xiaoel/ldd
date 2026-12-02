@@ -25,10 +25,16 @@ import type {
   IslandNotificationPayload,
   MediaSnapshot,
   NotificationTone,
+  WorkLifeSettings,
 } from '@contracts/ipc';
 import type { CompanionMood } from '@/stores/companion-store';
 import type { PomodoroPhase } from '@/stores/system-store';
 import { formatClock, formatDuration, safeAccentColor } from '@/lib/format';
+import {
+  computeWorkLifeSnapshot,
+  formatCountdownHMS,
+  formatCurrency,
+} from '@/lib/worklife';
 import { AudioSpectrum } from './AudioSpectrum';
 import { CompanionSprite } from './CompanionSprite';
 
@@ -52,6 +58,8 @@ interface CompactViewProps {
   companionMood: CompanionMood;
   hydrateSuggested: boolean;
   onPetCompanion: () => void;
+  worklife?: WorkLifeSettings;
+  worklifePrivacyHidden?: boolean;
 }
 
 function NotificationIcon({ tone }: { tone: NotificationTone }) {
@@ -103,15 +111,24 @@ export function CompactView({
   companionMood,
   hydrateSuggested,
   onPetCompanion,
+  worklife,
+  worklifePrivacyHidden = false,
 }: CompactViewProps) {
-  const [clock, setClock] = useState(() => formatClock(new Date()));
+  const worklifeActive = Boolean(worklife?.enabled && !worklifePrivacyHidden);
+  const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {
+    setNow(new Date());
+    const intervalMs = worklifeActive ? 1000 : 10_000;
     const id = window.setInterval(() => {
-      setClock(formatClock(new Date()));
-    }, 10_000);
+      setNow(new Date());
+    }, intervalMs);
     return () => window.clearInterval(id);
-  }, []);
+  }, [worklifeActive]);
+
+  const clock = formatClock(now);
+  const worklifeSnap =
+    worklifeActive && worklife ? computeWorkLifeSnapshot(worklife, now) : null;
 
   const hasCompanion = companionPreset !== 'none';
 
@@ -401,32 +418,56 @@ export function CompactView({
     );
   }
 
-  // P8: Idle Silent Capsule — Cyber Companion protagonist + minimal clock
+  // P8: Idle Silent Capsule — Cyber Companion protagonist + WorkLife countdown/earnings or minimal clock
   return (
-    <div className="flex h-full w-full items-center justify-between px-2.5">
-      <div className="flex items-center gap-2">
+    <div className="flex h-full w-full items-center justify-between gap-2 px-2.5">
+      <div className="flex min-w-0 items-center gap-2">
         {hasCompanion ? (
           <button
             type="button"
             onClick={handleCompanionClick}
             title={hydrateSuggested ? '久坐提醒：点击打卡喝水' : '点我摸头互动'}
-            className="flex cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110 active:scale-90 focus:outline-none"
+            className="flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110 active:scale-90 focus:outline-none"
           >
             <CompanionSprite preset={companionPreset} mood={companionMood} size="sm" />
           </button>
         ) : (
-          <span className="animate-idle-breathe ml-1 h-[6px] w-[6px] rounded-full bg-zinc-200/85 shadow-[0_0_8px_rgba(255,255,255,0.45)]" />
+          <span className="animate-idle-breathe ml-1 h-[6px] w-[6px] shrink-0 rounded-full bg-zinc-200/85 shadow-[0_0_8px_rgba(255,255,255,0.45)]" />
         )}
 
         {hydrateSuggested ? (
           <button
             type="button"
             onClick={handleCompanionClick}
-            className="flex cursor-pointer items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
+            className="flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
           >
             <Droplets className="h-2.5 w-2.5 text-sky-300" />
             <span>喝口水</span>
           </button>
+        ) : worklifeSnap ? (
+          worklifeSnap.phase === 'rest_day' ? (
+            <span className="truncate text-[11px] font-medium text-emerald-300/95">
+              双休充电中
+            </span>
+          ) : worklifeSnap.phase === 'after_work' ? (
+            <span className="truncate text-[11px] font-semibold text-amber-300">
+              已下班 🎉
+            </span>
+          ) : worklifeSnap.phase === 'before_work' ? (
+            <span className="truncate text-[11px] text-zinc-400">
+              上班{' '}
+              <span className="font-mono-num font-medium text-zinc-200">
+                {formatCountdownHMS(worklifeSnap.untilWorkSec)}
+              </span>
+            </span>
+          ) : (
+            <span className="truncate text-[11px] text-zinc-400">
+              {worklifeSnap.isLunchBreak ? '午休' : '下班'}{' '}
+              <span className="font-mono-num font-medium text-zinc-100">
+                {formatCountdownHMS(worklifeSnap.remainingSec)}
+              </span>
+            </span>
+          )
         ) : (
           <span className="text-[11px] font-medium tracking-[0.02em] text-zinc-400">
             {companionMood === 'flow' ? '心流中' : 'IslandAI'}
@@ -434,7 +475,7 @@ export function CompactView({
         )}
       </div>
 
-      <div className="flex items-center gap-1.5 pr-1">
+      <div className="flex shrink-0 items-center gap-1.5 pr-1">
         {unreadFoldedCount > 0 && (
           <span
             title={`AI 降噪门卫已静默折叠 ${unreadFoldedCount} 条未读消息`}
@@ -450,9 +491,21 @@ export function CompactView({
             <span className="font-mono-num">{shelfCount}</span>
           </span>
         )}
-        <span className="font-mono-num text-[11.5px] font-medium text-zinc-200/90">
-          {clock}
-        </span>
+        {worklifeSnap && worklife?.showEarnings && worklifeSnap.phase !== 'rest_day' ? (
+          <span
+            className={`font-mono-num text-[11.5px] font-semibold ${
+              worklifeSnap.phase === 'after_work'
+                ? 'text-amber-300'
+                : 'text-emerald-300/95'
+            }`}
+          >
+            {formatCurrency(worklifeSnap.todayEarned, 2)}
+          </span>
+        ) : (
+          <span className="font-mono-num text-[11.5px] font-medium text-zinc-200/90">
+            {clock}
+          </span>
+        )}
       </div>
     </div>
   );

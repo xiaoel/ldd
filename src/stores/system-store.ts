@@ -4,14 +4,33 @@ import {
   EVENTS,
   type ForegroundContext,
   type SystemMetrics,
+  type WoodenFishTapResult,
 } from '@contracts/ipc';
 import { emitBridgeEvent, invokeCommand } from '@/lib/tauri-bridge';
 import { ambientNoiseEngine, type AmbientPreset } from '@/lib/ambient-noise';
+import { DEFAULT_WORKLIFE_SETTINGS } from '@/lib/worklife';
+import { woodenFishAudio } from '@/lib/wooden-fish';
+import { useSettingsStore } from './settings-store';
 
 export type PomodoroPhase = 'focus' | 'break';
 
+export interface WoodenFishBubble {
+  id: number;
+  phrase: string;
+  count: number;
+}
+
 const FOCUS_DURATION_SEC = 25 * 60;
 const BREAK_DURATION_SEC = 5 * 60;
+const WOODEN_FISH_BUBBLE_MS = 1600;
+const WOODEN_FISH_PHRASES = [
+  '功德+1',
+  '血压-1',
+  '耐心+1',
+  '烦恼-1',
+  'Bug-1',
+  '灵感+1',
+];
 
 interface SystemStoreState {
   metrics: SystemMetrics | null;
@@ -28,6 +47,9 @@ interface SystemStoreState {
   ambientPreset: AmbientPreset;
   ambientVolume: number;
 
+  // Cyber Wooden Fish bubble state
+  woodenFishBubble: WoodenFishBubble | null;
+
   loadMetrics: () => Promise<void>;
   setMetrics: (metrics: SystemMetrics) => void;
   loadForegroundContext: () => Promise<void>;
@@ -43,16 +65,44 @@ interface SystemStoreState {
   cycleAmbientPreset: () => void;
   setAmbientVolume: (volume: number) => void;
 
+  tapWoodenFish: (fromRemoteEvent?: WoodenFishTapResult) => Promise<void>;
+  clearWoodenFishBubble: () => void;
+
   cleanup: () => void;
 }
 
 let pomoInterval: number | null = null;
+let woodenFishTimer: number | null = null;
+let woodenFishBubbleSeq = 0;
+let pendingLocalFishTaps = 0;
 
 function stopPomoInterval(): void {
   if (pomoInterval !== null) {
     window.clearInterval(pomoInterval);
     pomoInterval = null;
   }
+}
+
+function stopWoodenFishTimer(): void {
+  if (woodenFishTimer !== null) {
+    window.clearTimeout(woodenFishTimer);
+    woodenFishTimer = null;
+  }
+}
+
+function syncWoodenFishCount(count: number): void {
+  const settingsState = useSettingsStore.getState();
+  const currentWorklife = settingsState.settings.worklife ?? DEFAULT_WORKLIFE_SETTINGS;
+  if (currentWorklife.woodenFishCount === count) return;
+  useSettingsStore.setState({
+    settings: {
+      ...settingsState.settings,
+      worklife: {
+        ...currentWorklife,
+        woodenFishCount: count,
+      },
+    },
+  });
 }
 
 const AMBIENT_ORDER: AmbientPreset[] = ['off', 'rain', 'cafe', 'brown'];
@@ -69,6 +119,8 @@ export const useSystemStore = create<SystemStoreState>((set, get) => ({
 
   ambientPreset: 'off',
   ambientVolume: 0.45,
+
+  woodenFishBubble: null,
 
   loadMetrics: async () => {
     try {
@@ -179,9 +231,90 @@ export const useSystemStore = create<SystemStoreState>((set, get) => ({
     set({ ambientVolume: clamped });
   },
 
+  tapWoodenFish: async (fromRemoteEvent) => {
+    const worklife =
+      useSettingsStore.getState().settings.worklife ?? DEFAULT_WORKLIFE_SETTINGS;
+
+    const showBubble = (phrase: string, count: number, reuseExistingId = false) => {
+      stopWoodenFishTimer();
+      const existing = get().woodenFishBubble;
+      const bubbleId = reuseExistingId && existing ? existing.id : ++woodenFishBubbleSeq;
+      set({ woodenFishBubble: { id: bubbleId, phrase, count } });
+      woodenFishTimer = window.setTimeout(() => {
+        woodenFishTimer = null;
+        set((state) =>
+          state.woodenFishBubble?.id === bubbleId ? { woodenFishBubble: null } : state,
+        );
+      }, WOODEN_FISH_BUBBLE_MS);
+    };
+
+    if (fromRemoteEvent) {
+      syncWoodenFishCount(fromRemoteEvent.count);
+      if (pendingLocalFishTaps > 0) {
+        pendingLocalFishTaps -= 1;
+        // Echo from our own local click: keep sound/animation from firing twice
+        if (get().woodenFishBubble) {
+          showBubble(fromRemoteEvent.phrase, fromRemoteEvent.count, true);
+        }
+        return;
+      }
+      if (worklife.woodenFishSound) {
+        woodenFishAudio.playTap();
+      }
+      showBubble(fromRemoteEvent.phrase, fromRemoteEvent.count);
+      return;
+    }
+
+    // Manual tap: optimistic UI update + sound + backend persistence
+    const optimisticCount = (worklife.woodenFishCount ?? 0) + 1;
+    const optimisticPhrase =
+      WOODEN_FISH_PHRASES[(optimisticCount - 1) % WOODEN_FISH_PHRASES.length];
+
+    syncWoodenFishCount(optimisticCount);
+    if (worklife.woodenFishSound) {
+      woodenFishAudio.playTap();
+    }
+    showBubble(optimisticPhrase, optimisticCount);
+
+    pendingLocalFishTaps += 1;
+    let echoConsumedByTimeout = false;
+    const graceTimer = window.setTimeout(() => {
+      if (!echoConsumedByTimeout && pendingLocalFishTaps > 0) {
+        pendingLocalFishTaps -= 1;
+        echoConsumedByTimeout = true;
+      }
+    }, 600);
+
+    try {
+      const result = await invokeCommand(COMMANDS.WORKLIFE_TAP_WOODEN_FISH);
+      syncWoodenFishCount(result.count);
+      if (get().woodenFishBubble) {
+        showBubble(result.phrase, result.count, true);
+      }
+    } catch {
+      window.clearTimeout(graceTimer);
+      if (!echoConsumedByTimeout && pendingLocalFishTaps > 0) {
+        pendingLocalFishTaps -= 1;
+      }
+    }
+  },
+
+  clearWoodenFishBubble: () => {
+    stopWoodenFishTimer();
+    set({ woodenFishBubble: null });
+  },
+
   cleanup: () => {
     stopPomoInterval();
+    stopWoodenFishTimer();
+    pendingLocalFishTaps = 0;
     ambientNoiseEngine.dispose();
-    set({ mirrorOpen: false, pomoRunning: false, ambientPreset: 'off' });
+    woodenFishAudio.dispose();
+    set({
+      mirrorOpen: false,
+      pomoRunning: false,
+      ambientPreset: 'off',
+      woodenFishBubble: null,
+    });
   },
 }));

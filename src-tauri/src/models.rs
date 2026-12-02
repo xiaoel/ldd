@@ -1241,6 +1241,128 @@ pub struct CalendarEvent {
     pub all_day: bool,
 }
 
+fn default_worklife_true() -> bool {
+    true
+}
+
+fn default_work_start() -> String {
+    "09:00".to_string()
+}
+
+fn default_work_end() -> String {
+    "18:00".to_string()
+}
+
+fn default_lunch_start() -> String {
+    "12:00".to_string()
+}
+
+fn default_lunch_end() -> String {
+    "13:30".to_string()
+}
+
+fn default_work_days() -> Vec<u8> {
+    vec![1, 2, 3, 4, 5]
+}
+
+fn default_monthly_salary() -> f64 {
+    10_000.0
+}
+
+pub fn default_wooden_fish_shortcut() -> String {
+    "Alt+Shift+M".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkLifeSettings {
+    #[serde(default = "default_worklife_true")]
+    pub enabled: bool,
+    #[serde(default = "default_work_start")]
+    pub work_start: String,
+    #[serde(default = "default_work_end")]
+    pub work_end: String,
+    #[serde(default = "default_worklife_true")]
+    pub lunch_break_enabled: bool,
+    #[serde(default = "default_lunch_start")]
+    pub lunch_start: String,
+    #[serde(default = "default_lunch_end")]
+    pub lunch_end: String,
+    #[serde(default = "default_work_days")]
+    pub work_days: Vec<u8>,
+    #[serde(default = "default_monthly_salary")]
+    pub monthly_salary: f64,
+    #[serde(default = "default_worklife_true")]
+    pub show_earnings: bool,
+    #[serde(default = "default_worklife_true")]
+    pub hide_in_meeting_or_share: bool,
+    #[serde(default = "default_worklife_true")]
+    pub wooden_fish_sound: bool,
+    #[serde(default = "default_wooden_fish_shortcut")]
+    pub wooden_fish_shortcut: String,
+    #[serde(default)]
+    pub wooden_fish_count: u64,
+}
+
+impl Default for WorkLifeSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            work_start: default_work_start(),
+            work_end: default_work_end(),
+            lunch_break_enabled: true,
+            lunch_start: default_lunch_start(),
+            lunch_end: default_lunch_end(),
+            work_days: default_work_days(),
+            monthly_salary: default_monthly_salary(),
+            show_earnings: true,
+            hide_in_meeting_or_share: true,
+            wooden_fish_sound: true,
+            wooden_fish_shortcut: default_wooden_fish_shortcut(),
+            wooden_fish_count: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PartialWorkLifeSettings {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub work_start: Option<String>,
+    #[serde(default)]
+    pub work_end: Option<String>,
+    #[serde(default)]
+    pub lunch_break_enabled: Option<bool>,
+    #[serde(default)]
+    pub lunch_start: Option<String>,
+    #[serde(default)]
+    pub lunch_end: Option<String>,
+    #[serde(default)]
+    pub work_days: Option<Vec<u8>>,
+    #[serde(default)]
+    pub monthly_salary: Option<f64>,
+    #[serde(default)]
+    pub show_earnings: Option<bool>,
+    #[serde(default)]
+    pub hide_in_meeting_or_share: Option<bool>,
+    #[serde(default)]
+    pub wooden_fish_sound: Option<bool>,
+    #[serde(default)]
+    pub wooden_fish_shortcut: Option<String>,
+    #[serde(default)]
+    pub wooden_fish_count: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WoodenFishTapResult {
+    pub count: u64,
+    pub phrase: String,
+    pub tapped_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -1260,6 +1382,8 @@ pub struct AppSettings {
     pub calendar: CalendarSettings,
     #[serde(default)]
     pub stt: SttSettings,
+    #[serde(default)]
+    pub worklife: WorkLifeSettings,
 }
 
 impl Default for AppSettings {
@@ -1277,6 +1401,7 @@ impl Default for AppSettings {
             guard: GuardSettings::default(),
             calendar: CalendarSettings::default(),
             stt: SttSettings::default(),
+            worklife: WorkLifeSettings::default(),
         }
     }
 }
@@ -1325,6 +1450,7 @@ pub struct PartialAppSettings {
     pub guard: Option<PartialGuardSettings>,
     pub calendar: Option<PartialCalendarSettings>,
     pub stt: Option<PartialSttSettings>,
+    pub worklife: Option<PartialWorkLifeSettings>,
 }
 
 impl AppSettings {
@@ -1462,7 +1588,84 @@ impl AppSettings {
                 }
             }
         }
+        if let Some(wl) = patch.worklife {
+            if let Some(v) = wl.enabled {
+                self.worklife.enabled = v;
+            }
+            apply_hhmm(&mut self.worklife.work_start, wl.work_start);
+            apply_hhmm(&mut self.worklife.work_end, wl.work_end);
+            if let Some(v) = wl.lunch_break_enabled {
+                self.worklife.lunch_break_enabled = v;
+            }
+            apply_hhmm(&mut self.worklife.lunch_start, wl.lunch_start);
+            apply_hhmm(&mut self.worklife.lunch_end, wl.lunch_end);
+            if let Some(days) = wl.work_days {
+                let mut sanitized: Vec<u8> =
+                    days.into_iter().filter(|d| (1..=7).contains(d)).collect();
+                sanitized.sort_unstable();
+                sanitized.dedup();
+                self.worklife.work_days = sanitized;
+            }
+            if let Some(salary) = wl.monthly_salary {
+                if salary.is_finite() {
+                    self.worklife.monthly_salary = salary.clamp(0.0, 10_000_000.0);
+                }
+            }
+            if let Some(v) = wl.show_earnings {
+                self.worklife.show_earnings = v;
+            }
+            if let Some(v) = wl.hide_in_meeting_or_share {
+                self.worklife.hide_in_meeting_or_share = v;
+            }
+            if let Some(v) = wl.wooden_fish_sound {
+                self.worklife.wooden_fish_sound = v;
+            }
+            if let Some(v) = wl.wooden_fish_shortcut {
+                if let Some(valid) = sanitize_shortcut(&v) {
+                    self.worklife.wooden_fish_shortcut = valid;
+                }
+            }
+            if let Some(v) = wl.wooden_fish_count {
+                self.worklife.wooden_fish_count = v;
+            }
+        }
     }
+}
+
+fn normalize_hhmm(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (h_str, m_str) = trimmed.split_once(':')?;
+    if !matches!(h_str.len(), 1 | 2) || m_str.len() != 2 {
+        return None;
+    }
+    if !h_str.bytes().all(|b| b.is_ascii_digit()) || !m_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hour: u8 = h_str.parse().ok()?;
+    let minute: u8 = m_str.parse().ok()?;
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    Some(format!("{hour:02}:{minute:02}"))
+}
+
+fn apply_hhmm(target: &mut String, patch: Option<String>) {
+    if let Some(raw) = patch {
+        if let Some(hhmm) = normalize_hhmm(&raw) {
+            *target = hhmm;
+        }
+    }
+}
+
+fn sanitize_shortcut(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    trimmed
+        .parse::<tauri_plugin_global_shortcut::Shortcut>()
+        .ok()?;
+    Some(trimmed.to_string())
 }
 
 pub fn now_millis() -> i64 {
@@ -1584,5 +1787,88 @@ mod tests {
         };
         let value = serde_json::to_value(&msg).unwrap();
         assert_eq!(value.get("summary").and_then(|v| v.as_str()), Some("标题"));
+    }
+
+    #[test]
+    fn legacy_settings_without_worklife_deserialize_to_defaults() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value
+            .as_object_mut()
+            .expect("settings object")
+            .remove("worklife");
+
+        let parsed: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.worklife, WorkLifeSettings::default());
+        assert!(parsed.worklife.enabled);
+        assert_eq!(parsed.worklife.work_start, "09:00");
+        assert_eq!(parsed.worklife.work_end, "18:00");
+        assert!(parsed.worklife.lunch_break_enabled);
+        assert_eq!(parsed.worklife.lunch_start, "12:00");
+        assert_eq!(parsed.worklife.lunch_end, "13:30");
+        assert_eq!(parsed.worklife.work_days, vec![1, 2, 3, 4, 5]);
+        assert!((parsed.worklife.monthly_salary - 10_000.0).abs() < 1e-6);
+        assert!(parsed.worklife.show_earnings);
+        assert!(parsed.worklife.hide_in_meeting_or_share);
+        assert!(parsed.worklife.wooden_fish_sound);
+        assert_eq!(parsed.worklife.wooden_fish_shortcut, "Alt+Shift+M");
+        assert_eq!(parsed.worklife.wooden_fish_count, 0);
+
+        let empty: WorkLifeSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, WorkLifeSettings::default());
+
+        let partial: WorkLifeSettings = serde_json::from_str(r#"{"woodenFishCount": 7}"#).unwrap();
+        assert_eq!(partial.wooden_fish_count, 7);
+        assert!(partial.enabled);
+        assert_eq!(partial.work_start, "09:00");
+        assert_eq!(partial.wooden_fish_shortcut, "Alt+Shift+M");
+    }
+
+    #[test]
+    fn worklife_patch_sanitizes_workdays_and_salary() {
+        let mut settings = AppSettings::default();
+        settings.apply_patch(PartialAppSettings {
+            worklife: Some(PartialWorkLifeSettings {
+                work_start: Some("9:30".to_string()),
+                work_end: Some("25:99".to_string()),
+                lunch_start: Some("invalid".to_string()),
+                lunch_end: Some("14:00".to_string()),
+                work_days: Some(vec![7, 3, 0, 1, 3, 8, 5, 1]),
+                monthly_salary: Some(50_000_000.0),
+                wooden_fish_shortcut: Some("  Alt+Shift+K  ".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+
+        assert_eq!(settings.worklife.work_start, "09:30");
+        assert_eq!(settings.worklife.work_end, "18:00");
+        assert_eq!(settings.worklife.lunch_start, "12:00");
+        assert_eq!(settings.worklife.lunch_end, "14:00");
+        assert_eq!(settings.worklife.work_days, vec![1, 3, 5, 7]);
+        assert!((settings.worklife.monthly_salary - 10_000_000.0).abs() < 1e-6);
+        assert_eq!(settings.worklife.wooden_fish_shortcut, "Alt+Shift+K");
+
+        // Negative, NaN salary and invalid shortcuts must be clamped/ignored safely.
+        settings.apply_patch(PartialAppSettings {
+            worklife: Some(PartialWorkLifeSettings {
+                monthly_salary: Some(-100.0),
+                wooden_fish_shortcut: Some("   ".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!((settings.worklife.monthly_salary - 0.0).abs() < 1e-6);
+        assert_eq!(settings.worklife.wooden_fish_shortcut, "Alt+Shift+K");
+
+        settings.apply_patch(PartialAppSettings {
+            worklife: Some(PartialWorkLifeSettings {
+                monthly_salary: Some(f64::NAN),
+                wooden_fish_shortcut: Some("not-a-valid-shortcut".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!((settings.worklife.monthly_salary - 0.0).abs() < 1e-6);
+        assert_eq!(settings.worklife.wooden_fish_shortcut, "Alt+Shift+K");
     }
 }

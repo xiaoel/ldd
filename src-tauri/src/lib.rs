@@ -180,6 +180,14 @@ pub fn run() {
             ) {
                 warn!(error = %err, "Continuing startup without global quick ask hotkey");
             }
+            if let Err(err) = rebind_wooden_fish_shortcut(
+                &app_handle,
+                None,
+                &settings.worklife.wooden_fish_shortcut,
+                events.clone(),
+            ) {
+                warn!(error = %err, "Continuing startup without global wooden fish hotkey");
+            }
 
             // 5. Start lightweight background pollers (media, context/AV, companion, telemetry, clipboard)
             start_media_poller(platform.clone(), lyrics, events.clone());
@@ -269,6 +277,7 @@ pub fn run() {
             commands::updater_check,
             commands::updater_install,
             commands::updater_get_status,
+            commands::worklife_tap_wooden_fish,
             commands::config_get,
             commands::config_update,
             commands::config_set_api_key,
@@ -367,6 +376,21 @@ pub fn rebind_quick_ask_shortcut(
             prefill_prompt: None,
             include_clipboard: Some(true),
         });
+    })
+}
+
+pub fn rebind_wooden_fish_shortcut(
+    app: &AppHandle,
+    previous: Option<&str>,
+    shortcut_str: &str,
+    events: EventBus,
+) -> Result<(), String> {
+    rebind_global_shortcut(app, "赛博木鱼", previous, shortcut_str, move |app_handle| {
+        if let Some(state) = app_handle.try_state::<AppState>() {
+            if let Err(err) = crate::commands::tap_wooden_fish_and_emit(&state.storage, &events) {
+                warn!(error = %err, "Failed to handle global wooden fish tap");
+            }
+        }
     })
 }
 

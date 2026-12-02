@@ -261,6 +261,7 @@ export const useIslandStore = create<IslandStoreState>((set, get) => ({
     sys.setMirrorOpen(false);
     sys.resetPomodoro();
     sys.setAmbientPreset('off');
+    sys.clearWoodenFishBubble();
     set({
       isDragAwake: false,
       isExpanded: false,
@@ -477,6 +478,9 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
     }),
     listenEvent(EVENTS.UPDATER_PROGRESS, (progress) => {
       useUpdaterStore.getState().handleProgress(progress);
+    }),
+    listenEvent(EVENTS.WOODEN_FISH_TAPPED, (payload) => {
+      void useSystemStore.getState().tapWoodenFish(payload);
     }),
     listenSettingsUpdated((settings) => {
       const prevSettings = useSettingsStore.getState().settings;
