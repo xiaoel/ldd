@@ -915,7 +915,7 @@ mod tests {
 
         // Resolving again should reuse the persisted file path
         let resolved_again = shelf
-            .resolve_existing_paths(&[text_item.id.clone()])
+            .resolve_existing_paths(std::slice::from_ref(&text_item.id))
             .unwrap();
         assert_eq!(resolved_again, vec![resolved[0].clone()]);
 
