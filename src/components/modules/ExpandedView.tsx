@@ -9,6 +9,7 @@ import {
   Inbox,
   Layers,
   Loader2,
+  Mic,
   Pin,
   PinOff,
   Pipette,
@@ -16,16 +17,20 @@ import {
   ScrollText,
   Settings,
   Sparkles,
+  StickyNote,
   X,
 } from 'lucide-react';
 import { useIslandStore, type ExpandedTab } from '@/stores/island-store';
 import { useShelfStore } from '@/stores/shelf-store';
 import { useClipboardStore } from '@/stores/clipboard-store';
+import { useMemoStore } from '@/stores/memo-store';
+import { useMeetingStore } from '@/stores/meeting-store';
 import { useGuardStore } from '@/stores/guard-store';
 import { selectPrimaryActiveAgent, useAgentStore } from '@/stores/agent-store';
 import { useTeleprompterStore } from '@/stores/teleprompter-store';
 import { useSystemStore } from '@/stores/system-store';
 import { useQuickAskStore } from '@/stores/quick-ask-store';
+import { useUpdaterStore } from '@/stores/updater-store';
 import { openSettingsWindow } from '@/lib/tauri-bridge';
 import { pickScreenColor } from '@/lib/eyedropper';
 import { captureRegionScreenshot } from '@/lib/screenshot';
@@ -38,6 +43,8 @@ import {
 import { MediaPanel } from './MediaPanel';
 import { ShelfPanel } from './ShelfPanel';
 import { ClipboardPanel } from './ClipboardPanel';
+import { MemoPanel } from './MemoPanel';
+import { MeetingPanel } from './MeetingPanel';
 import { GuardInboxPanel } from './GuardInboxPanel';
 import { AgentRadarPanel } from './AgentRadarPanel';
 import { MirrorOverlay } from './MirrorOverlay';
@@ -47,6 +54,8 @@ const TABS: Array<{ id: ExpandedTab; label: string }> = [
   { id: 'media', label: '控制' },
   { id: 'shelf', label: '暂存' },
   { id: 'clipboard', label: '剪贴板' },
+  { id: 'memo', label: '备忘' },
+  { id: 'meeting', label: '会议' },
   { id: 'inbox', label: '信箱' },
   { id: 'agent', label: 'Agent' },
 ];
@@ -66,6 +75,11 @@ export function ExpandedView() {
   const shelfCount = useShelfStore((s) => s.items.length);
   const loadShelfItems = useShelfStore((s) => s.loadItems);
   const loadClipboardItems = useClipboardStore((s) => s.loadItems);
+  const loadMemos = useMemoStore((s) => s.loadMemos);
+  const isMeetingRecording = useMeetingStore((s) => s.recorder.isRecording);
+  const loadMeetingState = useMeetingStore((s) => s.loadRecorderState);
+  const loadMeetingNotes = useMeetingStore((s) => s.loadNotes);
+  const loadOfflineModelStatus = useMeetingStore((s) => s.loadOfflineModelStatus);
   const unreadGuardCount = useGuardStore(
     (s) => s.messages.filter((m) => !m.read).length,
   );
@@ -73,6 +87,8 @@ export function ExpandedView() {
   const hasActiveAgent = useAgentStore((s) => selectPrimaryActiveAgent(s.tasks) !== null);
   const openTeleprompter = useTeleprompterStore((s) => s.openTeleprompter);
   const openQuickAsk = useQuickAskStore((s) => s.openQuickAsk);
+  const updaterInfo = useUpdaterStore((s) => s.info);
+  const hasAppUpdate = Boolean(updaterInfo?.hasUpdate);
 
   const mirrorOpen = useSystemStore((s) => s.mirrorOpen);
   const toggleMirror = useSystemStore((s) => s.toggleMirror);
@@ -82,10 +98,25 @@ export function ExpandedView() {
       void loadShelfItems();
     } else if (activeTab === 'clipboard') {
       void loadClipboardItems();
+    } else if (activeTab === 'memo') {
+      void loadMemos();
+    } else if (activeTab === 'meeting') {
+      void loadMeetingState();
+      void loadMeetingNotes();
+      void loadOfflineModelStatus();
     } else if (activeTab === 'inbox') {
       void loadGuardMessages();
     }
-  }, [activeTab, loadShelfItems, loadClipboardItems, loadGuardMessages]);
+  }, [
+    activeTab,
+    loadShelfItems,
+    loadClipboardItems,
+    loadMemos,
+    loadMeetingState,
+    loadMeetingNotes,
+    loadOfflineModelStatus,
+    loadGuardMessages,
+  ]);
 
   const handleEyeDropper = async () => {
     const res = await pickScreenColor({
@@ -155,9 +186,9 @@ export function ExpandedView() {
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden">
-      {/* Top Minimal 5-Tab Segmented Navigation + Quick Micro-Tools */}
+      {/* Top Minimal 7-Tab Segmented Navigation + Quick Micro-Tools */}
       <div className="flex h-[40px] shrink-0 items-center justify-between gap-1.5 border-b border-white/[0.07] px-2.5">
-        <div className="flex items-center gap-0.5 rounded-xl bg-white/[0.04] p-0.5 ring-1 ring-white/[0.05]">
+        <div className="flex shrink-0 items-center gap-0.5 rounded-xl bg-white/[0.04] p-0.5 ring-1 ring-white/[0.05]">
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -165,7 +196,7 @@ export function ExpandedView() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative flex cursor-pointer items-center gap-1 rounded-[9px] px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                className={`relative flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-[9px] px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   active ? 'text-zinc-50' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
@@ -180,6 +211,10 @@ export function ExpandedView() {
                   {tab.id === 'media' && <Disc3 className="h-3 w-3" />}
                   {tab.id === 'shelf' && <Layers className="h-3 w-3" />}
                   {tab.id === 'clipboard' && <Clipboard className="h-3 w-3" />}
+                  {tab.id === 'memo' && <StickyNote className="h-3 w-3" />}
+                  {tab.id === 'meeting' && (
+                    <Mic className={`h-3 w-3 ${isMeetingRecording ? 'text-red-400' : ''}`} />
+                  )}
                   {tab.id === 'inbox' && <Inbox className="h-3 w-3" />}
                   {tab.id === 'agent' && <Cpu className="h-3 w-3" />}
                   <span>{tab.label}</span>
@@ -187,6 +222,9 @@ export function ExpandedView() {
                     <span className="font-mono-num rounded-full bg-white/12 px-1 py-[0.5px] text-[8.5px] text-zinc-200">
                       {shelfCount}
                     </span>
+                  )}
+                  {tab.id === 'meeting' && isMeetingRecording && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
                   )}
                   {tab.id === 'inbox' && unreadGuardCount > 0 && (
                     <span className="font-mono-num rounded-full bg-amber-400/20 px-1 py-[0.5px] text-[8.5px] text-amber-200">
@@ -276,10 +314,20 @@ export function ExpandedView() {
           <button
             type="button"
             onClick={() => void openSettingsWindow()}
-            title="打开设置、Skill 工坊与战报"
-            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-100"
+            title={
+              hasAppUpdate && updaterInfo
+                ? `发现新版本 v${updaterInfo.latestVersion}，点击前往一键更新`
+                : '打开设置、Skill 工坊与战报'
+            }
+            className="relative flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-100"
           >
             <Settings className="h-3.5 w-3.5" />
+            {hasAppUpdate && (
+              <span
+                aria-label="发现新版本"
+                className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[#0E0F12]"
+              />
+            )}
           </button>
         </div>
       </div>
@@ -332,6 +380,8 @@ export function ExpandedView() {
             {activeTab === 'media' && <MediaPanel />}
             {activeTab === 'shelf' && <ShelfPanel />}
             {activeTab === 'clipboard' && <ClipboardPanel />}
+            {activeTab === 'memo' && <MemoPanel />}
+            {activeTab === 'meeting' && <MeetingPanel />}
             {activeTab === 'inbox' && <GuardInboxPanel />}
             {activeTab === 'agent' && <AgentRadarPanel />}
           </motion.div>

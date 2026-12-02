@@ -11,9 +11,8 @@ mod windows;
 #[cfg(target_os = "macos")]
 mod macos;
 
-pub const ISLAND_CANVAS_WIDTH: f64 = 760.0;
-#[allow(dead_code)]
-pub const ISLAND_CANVAS_HEIGHT: f64 = 380.0;
+pub const ISLAND_CANVAS_WIDTH: f64 = 820.0;
+pub const ISLAND_CANVAS_HEIGHT: f64 = 640.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardReadResult {

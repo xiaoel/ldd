@@ -22,7 +22,7 @@ export function LyricStrip({ lyricLine, visible }: LyricStripProps) {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 3 }}
             transition={{ duration: 0.22, ease: 'easeOut' }}
-            className="max-w-[360px] truncate px-2 text-center text-[11px] font-medium tracking-[0.01em] text-white/88"
+            className="max-w-[460px] truncate px-2 text-center text-[11.5px] font-medium tracking-[0.01em] text-white/90"
             style={{
               textShadow:
                 '0 1px 4px rgba(0, 0, 0, 0.92), 0 0 12px rgba(0, 0, 0, 0.72)',

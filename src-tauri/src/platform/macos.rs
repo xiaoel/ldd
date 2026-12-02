@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,6 +50,7 @@ const LAUNCH_AGENT_LABEL: &str = "ai.island.desktop";
 const MAX_CLIPBOARD_BYTES: usize = 128 * 1024;
 const K_CG_ANY_INPUT_EVENT_TYPE: u32 = u32::MAX;
 const APPLE_EVENT_DENIED_COOLDOWN: Duration = Duration::from_secs(60);
+const BROWSER_POLL_INTERVAL: Duration = Duration::from_millis(2500);
 
 const SENSITIVE_PASTEBOARD_TYPES: &[&str] = &[
     "org.nspasteboard.ConcealedType",
@@ -230,10 +232,20 @@ struct NetBytesSample {
     out_bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum MediaPlayerKind {
     Spotify,
     Music,
+    NetEaseMusic,
+    Chrome,
+    Edge,
+    Safari,
+}
+
+impl MediaPlayerKind {
+    fn is_browser(self) -> bool {
+        matches!(self, Self::Chrome | Self::Edge | Self::Safari)
+    }
 }
 
 struct SelectedMonitor {
@@ -264,7 +276,9 @@ pub struct MacosPlatformAdapter {
     prev_cpu: Mutex<Option<CpuTicksSample>>,
     prev_net: Mutex<Option<NetBytesSample>>,
     last_media_player: Mutex<Option<MediaPlayerKind>>,
-    apple_events_denied_until: Mutex<Option<Instant>>,
+    apple_events_denied_until: Mutex<HashMap<MediaPlayerKind, Instant>>,
+    last_browser_poll_at: Mutex<Option<Instant>>,
+    last_browser_snapshot: Mutex<Option<MediaSnapshot>>,
 }
 
 impl MacosPlatformAdapter {
@@ -277,7 +291,9 @@ impl MacosPlatformAdapter {
             prev_cpu: Mutex::new(None),
             prev_net: Mutex::new(None),
             last_media_player: Mutex::new(None),
-            apple_events_denied_until: Mutex::new(None),
+            apple_events_denied_until: Mutex::new(HashMap::new()),
+            last_browser_poll_at: Mutex::new(None),
+            last_browser_snapshot: Mutex::new(None),
         }
     }
 
@@ -650,22 +666,38 @@ impl PlatformAdapter for MacosPlatformAdapter {
     }
 
     fn get_media_snapshot(&self) -> Option<MediaSnapshot> {
-        if self.is_apple_events_cooled_down() {
-            return None;
-        }
-
         let running = detect_running_media_players();
         if running.is_empty() {
+            if let Ok(mut cached) = self.last_browser_snapshot.lock() {
+                *cached = None;
+            }
             return None;
         }
 
-        let mut paused_fallback: Option<MediaSnapshot> = None;
+        let mut native_players = Vec::new();
+        let mut browser_players = Vec::new();
         for player in running {
+            if player.is_browser() {
+                browser_players.push(player);
+            } else {
+                native_players.push(player);
+            }
+        }
+
+        // 1. Always prioritize native desktop music players with independent per-player cooldown.
+        let mut paused_fallback: Option<MediaSnapshot> = None;
+        for &player in &native_players {
+            if self.is_player_cooled_down(player) {
+                continue;
+            }
             match query_player_snapshot(player) {
                 Ok(Some(snap)) => {
                     if snap.is_playing {
                         if let Ok(mut guard) = self.last_media_player.lock() {
                             *guard = Some(player);
+                        }
+                        if let Ok(mut cached) = self.last_browser_snapshot.lock() {
+                            *cached = None;
                         }
                         return Some(snap);
                     }
@@ -675,22 +707,73 @@ impl PlatformAdapter for MacosPlatformAdapter {
                 }
                 Ok(None) => {}
                 Err(AppleScriptFailure::NotAuthorized) => {
-                    self.mark_apple_events_denied();
-                    return None;
+                    self.mark_player_denied(player);
                 }
                 Err(AppleScriptFailure::Other(err)) => {
-                    debug!(?player, error = %err, "Failed to query macOS media player");
+                    debug!(?player, error = %err, "Failed to query macOS native media player");
                 }
             }
         }
 
-        paused_fallback
+        // Skip browser osascript polling whenever any native music player is running or yielded a session.
+        if !native_players.is_empty() || paused_fallback.is_some() {
+            if let Ok(mut cached) = self.last_browser_snapshot.lock() {
+                *cached = None;
+            }
+            return paused_fallback;
+        }
+
+        if browser_players.is_empty() {
+            return None;
+        }
+
+        // 2. Throttle browser osascript queries (>= 2500ms) to avoid 500ms spawn & permission popup storms.
+        let now = Instant::now();
+        if let Ok(mut last_poll) = self.last_browser_poll_at.lock() {
+            if last_poll.is_some_and(|prev| now.saturating_duration_since(prev) < BROWSER_POLL_INTERVAL)
+            {
+                return self
+                    .last_browser_snapshot
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone());
+            }
+            *last_poll = Some(now);
+        }
+
+        let mut browser_snap: Option<MediaSnapshot> = None;
+        for player in browser_players {
+            if self.is_player_cooled_down(player) {
+                continue;
+            }
+            match query_player_snapshot(player) {
+                Ok(Some(snap)) => {
+                    if let Ok(mut guard) = self.last_media_player.lock() {
+                        *guard = Some(player);
+                    }
+                    browser_snap = Some(snap);
+                    break;
+                }
+                Ok(None) => {}
+                Err(AppleScriptFailure::NotAuthorized) => {
+                    self.mark_player_denied(player);
+                }
+                Err(AppleScriptFailure::Other(err)) => {
+                    debug!(?player, error = %err, "Failed to query macOS browser media tab");
+                }
+            }
+        }
+
+        if let Ok(mut cached) = self.last_browser_snapshot.lock() {
+            *cached = browser_snap.clone();
+        }
+        browser_snap
     }
 
     fn send_media_command(&self, cmd: MediaCommand) -> Result<(), String> {
         let running = detect_running_media_players();
         if running.is_empty() {
-            return Err("未检测到正在运行的 Apple Music 或 Spotify 播放器".to_string());
+            return Err("未检测到正在运行的音乐播放器".to_string());
         }
 
         let preferred = self.last_media_player.lock().ok().and_then(|g| *g);
@@ -1156,24 +1239,27 @@ impl PlatformAdapter for MacosPlatformAdapter {
 }
 
 impl MacosPlatformAdapter {
-    fn is_apple_events_cooled_down(&self) -> bool {
+    fn is_player_cooled_down(&self, player: MediaPlayerKind) -> bool {
         let Ok(mut guard) = self.apple_events_denied_until.lock() else {
             return false;
         };
-        if let Some(until) = *guard {
+        if let Some(&until) = guard.get(&player) {
             if Instant::now() < until {
                 return true;
             }
-            *guard = None;
+            guard.remove(&player);
         }
         false
     }
 
-    fn mark_apple_events_denied(&self) {
+    fn mark_player_denied(&self, player: MediaPlayerKind) {
         if let Ok(mut guard) = self.apple_events_denied_until.lock() {
-            *guard = Some(Instant::now() + APPLE_EVENT_DENIED_COOLDOWN);
+            guard.insert(player, Instant::now() + APPLE_EVENT_DENIED_COOLDOWN);
         }
-        warn!("macOS AppleEvents permission denied (-1743); pausing AppleScript media polling for 60s");
+        warn!(
+            ?player,
+            "macOS AppleEvents permission denied (-1743); pausing AppleScript polling for this app for 60s"
+        );
     }
 }
 
@@ -1215,20 +1301,11 @@ fn cf_dict_get_type(dict: &CFDictionary, key: CFStringRef) -> Option<CFType> {
     })
 }
 
-fn read_focused_window_title_if_trusted(pid: libc::pid_t) -> Option<String> {
-    if unsafe { AXIsProcessTrusted() } == 0 {
-        return None;
-    }
-
-    let app_el = CfOwned(unsafe { AXUIElementCreateApplication(pid) });
-    if app_el.0.is_null() {
-        return None;
-    }
-
-    let focused_attr = CFString::from_static_string("AXFocusedWindow");
+fn read_window_title_by_attr(app_el: *const c_void, attr_name: &'static str) -> Option<String> {
+    let attr = CFString::from_static_string(attr_name);
     let mut win_ref: CFTypeRef = std::ptr::null();
     let err = unsafe {
-        AXUIElementCopyAttributeValue(app_el.0, focused_attr.as_concrete_TypeRef(), &mut win_ref)
+        AXUIElementCopyAttributeValue(app_el, attr.as_concrete_TypeRef(), &mut win_ref)
     };
     if err != 0 || win_ref.is_null() {
         return None;
@@ -1245,11 +1322,28 @@ fn read_focused_window_title_if_trusted(pid: libc::pid_t) -> Option<String> {
     }
 
     let title_cf = unsafe { CFType::wrap_under_create_rule(title_ref) };
-    title_cf.downcast::<CFString>().map(|s| s.to_string())
+    title_cf
+        .downcast::<CFString>()
+        .map(|s| s.to_string())
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn read_focused_window_title_if_trusted(pid: libc::pid_t) -> Option<String> {
+    if unsafe { AXIsProcessTrusted() } == 0 {
+        return None;
+    }
+
+    let app_el = CfOwned(unsafe { AXUIElementCreateApplication(pid) });
+    if app_el.0.is_null() {
+        return None;
+    }
+
+    read_window_title_by_attr(app_el.0, "AXFocusedWindow")
+        .or_else(|| read_window_title_by_attr(app_el.0, "AXMainWindow"))
 }
 
 // ============================================================================
-// Media Player Bridge (Apple Music / Spotify via AppleScript)
+// Media Player Bridge (Spotify / Apple Music / NetEase / Web Browsers)
 // ============================================================================
 
 enum AppleScriptFailure {
@@ -1262,6 +1356,10 @@ fn detect_running_media_players() -> Vec<MediaPlayerKind> {
     let apps = ws.runningApplications();
     let mut has_spotify = false;
     let mut has_music = false;
+    let mut has_netease = false;
+    let mut has_chrome = false;
+    let mut has_edge = false;
+    let mut has_safari = false;
 
     for app in apps.iter() {
         if app.isTerminated() {
@@ -1271,19 +1369,54 @@ fn detect_running_media_players() -> Vec<MediaPlayerKind> {
             match bundle_id.as_str() {
                 "com.spotify.client" => has_spotify = true,
                 "com.apple.Music" | "com.apple.iTunes" => has_music = true,
+                "com.netease.163music" => has_netease = true,
+                "com.google.Chrome" => has_chrome = true,
+                "com.microsoft.edgemac" => has_edge = true,
+                "com.apple.Safari" => has_safari = true,
                 _ => {}
             }
         }
     }
 
-    let mut players = Vec::with_capacity(2);
+    let mut players = Vec::with_capacity(6);
     if has_spotify {
         players.push(MediaPlayerKind::Spotify);
     }
     if has_music {
         players.push(MediaPlayerKind::Music);
     }
+    if has_netease {
+        players.push(MediaPlayerKind::NetEaseMusic);
+    }
+    if has_chrome {
+        players.push(MediaPlayerKind::Chrome);
+    }
+    if has_edge {
+        players.push(MediaPlayerKind::Edge);
+    }
+    if has_safari {
+        players.push(MediaPlayerKind::Safari);
+    }
     players
+}
+
+fn find_running_pid_by_bundle_id(target_bundle_id: &str) -> Option<libc::pid_t> {
+    let ws = NSWorkspace::sharedWorkspace();
+    for app in ws.runningApplications().iter() {
+        if app.isTerminated() {
+            continue;
+        }
+        if app
+            .bundleIdentifier()
+            .is_some_and(|b| b.to_string() == target_bundle_id)
+        {
+            let pid = app.processIdentifier();
+            if pid > 0 {
+                return Some(pid);
+            }
+        }
+    }
+    None
 }
 
 fn run_osascript(script: &str) -> Result<String, AppleScriptFailure> {
@@ -1305,12 +1438,11 @@ fn run_osascript(script: &str) -> Result<String, AppleScriptFailure> {
     }
 }
 
-fn query_player_snapshot(player: MediaPlayerKind) -> Result<Option<MediaSnapshot>, AppleScriptFailure> {
-    let (bundle_id, display_app, dur_scale) = match player {
-        MediaPlayerKind::Spotify => ("com.spotify.client", "Spotify", 0.001),
-        MediaPlayerKind::Music => ("com.apple.Music", "Apple Music", 1.0),
-    };
-
+fn query_applescript_media(
+    bundle_id: &str,
+    display_app: &str,
+    dur_scale: f64,
+) -> Result<Option<MediaSnapshot>, AppleScriptFailure> {
     let script = format!(
         "tell application id \"{bundle_id}\"\n\
             if it is running then\n\
@@ -1330,6 +1462,129 @@ fn query_player_snapshot(player: MediaPlayerKind) -> Result<Option<MediaSnapshot
 
     let out = run_osascript(&script)?;
     Ok(parse_media_script_output(&out, display_app, dur_scale))
+}
+
+fn query_chromium_music_tab(
+    bundle_id: &str,
+    browser_name: &str,
+) -> Result<Option<MediaSnapshot>, AppleScriptFailure> {
+    let script = format!(
+        "tell application id \"{bundle_id}\"\n\
+            if it is running and (count of windows) > 0 then\n\
+                set d to character id 31\n\
+                set tTitle to title of active tab of front window\n\
+                set tUrl to URL of active tab of front window\n\
+                return tTitle & d & tUrl\n\
+            end if\n\
+        end tell"
+    );
+    let out = run_osascript(&script)?;
+    Ok(parse_browser_music_tab(&out, browser_name))
+}
+
+fn query_player_snapshot(player: MediaPlayerKind) -> Result<Option<MediaSnapshot>, AppleScriptFailure> {
+    match player {
+        MediaPlayerKind::Spotify => query_applescript_media("com.spotify.client", "Spotify", 0.001),
+        MediaPlayerKind::Music => query_applescript_media("com.apple.Music", "Apple Music", 1.0),
+        MediaPlayerKind::NetEaseMusic => {
+            let snap = find_running_pid_by_bundle_id("com.netease.163music")
+                .and_then(read_focused_window_title_if_trusted)
+                .and_then(|title| parse_netease_window_title(&title));
+            Ok(snap)
+        }
+        MediaPlayerKind::Chrome => query_chromium_music_tab("com.google.Chrome", "Chrome"),
+        MediaPlayerKind::Edge => query_chromium_music_tab("com.microsoft.edgemac", "Edge"),
+        MediaPlayerKind::Safari => {
+            let script = "tell application id \"com.apple.Safari\"\n\
+                    if it is running and (count of windows) > 0 then\n\
+                        set d to character id 31\n\
+                        set tTitle to name of current tab of front window\n\
+                        set tUrl to URL of current tab of front window\n\
+                        return tTitle & d & tUrl\n\
+                    end if\n\
+                end tell";
+            let out = run_osascript(script)?;
+            Ok(parse_browser_music_tab(&out, "Safari"))
+        }
+    }
+}
+
+fn parse_netease_window_title(raw_title: &str) -> Option<MediaSnapshot> {
+    let trimmed = raw_title.trim();
+    if trimmed.is_empty()
+        || trimmed == "网易云音乐"
+        || trimmed.eq_ignore_ascii_case("NetEaseMusic")
+    {
+        return None;
+    }
+
+    let (title, artist) = if let Some((left, right)) = trimmed.split_once(" - ") {
+        (left.trim().to_string(), right.trim().to_string())
+    } else {
+        (trimmed.to_string(), String::new())
+    };
+    if title.is_empty() {
+        return None;
+    }
+
+    Some(MediaSnapshot {
+        app_name: "网易云音乐".to_string(),
+        title,
+        artist,
+        album: None,
+        cover_base64: None,
+        accent_hex: None,
+        is_playing: true,
+        position_sec: 0.0,
+        duration_sec: 0.0,
+        lyric_line: None,
+    })
+}
+
+fn is_music_web_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    [
+        "music.163.com",
+        "y.qq.com",
+        "open.spotify.com",
+        "music.youtube.com",
+        "youtube.com/watch",
+        "music.apple.com",
+        "soundcloud.com",
+        "kugou.com",
+        "kuwo.cn",
+        "bilibili.com/video",
+    ]
+    .iter()
+    .any(|domain| lower.contains(domain))
+}
+
+fn parse_browser_music_tab(raw: &str, browser_name: &str) -> Option<MediaSnapshot> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (raw_title, raw_url) = trimmed.split_once('\x1f')?;
+    if !is_music_web_url(raw_url) {
+        return None;
+    }
+    let title_trimmed = raw_title.trim();
+    if title_trimmed.is_empty() {
+        return None;
+    }
+
+    Some(MediaSnapshot {
+        app_name: browser_name.to_string(),
+        title: title_trimmed.to_string(),
+        artist: String::new(),
+        album: None,
+        cover_base64: None,
+        accent_hex: None,
+        is_playing: true,
+        position_sec: 0.0,
+        duration_sec: 0.0,
+        lyric_line: None,
+    })
 }
 
 fn parse_media_script_output(
@@ -1378,6 +1633,12 @@ fn dispatch_player_command(player: MediaPlayerKind, cmd: MediaCommand) -> Result
     let bundle_id = match player {
         MediaPlayerKind::Spotify => "com.spotify.client",
         MediaPlayerKind::Music => "com.apple.Music",
+        MediaPlayerKind::NetEaseMusic
+        | MediaPlayerKind::Chrome
+        | MediaPlayerKind::Edge
+        | MediaPlayerKind::Safari => {
+            return Err("当前播放器暂不支持远程控制，请在播放器或浏览器中直接操作".to_string());
+        }
     };
 
     let verb = match cmd.action {
@@ -2131,5 +2392,29 @@ mod tests {
         assert!(!music.is_playing);
         assert!(music.album.is_none());
         assert!((music.duration_sec - 300.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn parses_netease_and_browser_music_tabs() {
+        assert!(parse_netease_window_title("网易云音乐").is_none());
+        let ne = parse_netease_window_title("晴天 - 周杰伦").expect("should parse track");
+        assert_eq!(ne.app_name, "网易云音乐");
+        assert_eq!(ne.title, "晴天");
+        assert_eq!(ne.artist, "周杰伦");
+        assert!(ne.is_playing);
+
+        let web = parse_browser_music_tab(
+            "稻香 - 周杰伦 - 网易云音乐\x1fhttps://music.163.com/#/song?id=185809",
+            "Chrome",
+        )
+        .expect("music tab should parse");
+        assert_eq!(web.app_name, "Chrome");
+        assert_eq!(web.title, "稻香 - 周杰伦 - 网易云音乐");
+
+        assert!(parse_browser_music_tab(
+            "GitHub - xiaoel/ldd\x1fhttps://github.com/xiaoel/ldd",
+            "Chrome"
+        )
+        .is_none());
     }
 }

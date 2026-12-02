@@ -5,7 +5,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>IslandAI 仅检测摄像头硬件占用状态以在灵动岛展示会议隐私呼吸灯与触发隐形提词器，绝不采集或上传任何视频画面。</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>IslandAI 仅检测麦克风音频设备活动状态以提示会议静音与录音隐私状态，绝不监听、录制或上传任何声音数据。</string>
+	<string>IslandAI 仅在您主动开启「会议纪要录音」功能时采集麦克风音频用于语音转写；平时仅检测系统麦克风设备活动状态以提示会议隐私，绝不后台静默监听或未经授权上传任何声音数据。</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>IslandAI 使用 Apple Events 与 Apple Music、Spotify 等媒体播放器同步当前播放信息并响应播放/暂停/切歌控制。</string>
 </dict>

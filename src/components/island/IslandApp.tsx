@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ShieldCheck, Video, X } from 'lucide-react';
+import { Mic, ShieldCheck, Video, X } from 'lucide-react';
 import { COMMANDS } from '@contracts/ipc';
 import {
   initIslandSubscriptions,
@@ -18,6 +18,7 @@ import { useSystemStore } from '@/stores/system-store';
 import { useQuickAskStore } from '@/stores/quick-ask-store';
 import { useGuardStore } from '@/stores/guard-store';
 import { isMeetingImminent, useCalendarStore } from '@/stores/calendar-store';
+import { useMeetingStore } from '@/stores/meeting-store';
 import { invokeCommand } from '@/lib/tauri-bridge';
 import { useHitBoxSync } from '@/lib/hit-box';
 import { CompactView } from './CompactView';
@@ -72,6 +73,9 @@ export function IslandApp() {
   const calendarEvent = useCalendarStore((s) => s.nextEvent);
   const calendarNow = useCalendarStore((s) => s.now);
 
+  // Meeting recorder state (M16)
+  const meetingRecorder = useMeetingStore((s) => s.recorder);
+
   // Quick Ask state
   const quickAskStatus = useQuickAskStore((s) => s.status);
   const quickAskOutput = useQuickAskStore((s) => s.outputText);
@@ -92,6 +96,7 @@ export function IslandApp() {
   const pettingBubble = useCompanionStore((s) => s.pettingBubble);
   const petCompanion = useCompanionStore((s) => s.petCompanion);
 
+  const activeTab = useIslandStore((s) => s.activeTab);
   const isHovered = useIslandStore((s) => s.isHovered);
   const isPinned = useIslandStore((s) => s.isPinned);
   const isInputFocused = useIslandStore((s) => s.isInputFocused);
@@ -252,8 +257,14 @@ export function IslandApp() {
     }
     if (mode === 'expanded') {
       return {
-        width: 580,
-        height: showResultCard ? 228 : 276,
+        width: 600,
+        height: showResultCard
+          ? 204
+          : activeTab === 'meeting'
+            ? 316
+            : activeTab === 'memo'
+              ? 292
+              : 284,
         borderRadius: 26,
       };
     }
@@ -265,6 +276,9 @@ export function IslandApp() {
     }
     if (notification) {
       return { width: 336, height: 38, borderRadius: 999 };
+    }
+    if (meetingRecorder.isRecording) {
+      return { width: 248, height: 36, borderRadius: 999 };
     }
     if (media || primaryAgent || pomoRunning || isSkillRunning) {
       return { width: 244, height: 36, borderRadius: 999 };
@@ -315,12 +329,12 @@ export function IslandApp() {
     ],
   );
 
-  // Fullscreen avoidance: keep only the transparent 760x380 canvas; approval always wins.
+  // Fullscreen avoidance: keep only the transparent 820x640 canvas; approval always wins.
   if (fullscreenHidden && modalKind !== 'approval') {
     return (
       <div
         data-island-mode="fullscreen-hidden"
-        className="h-[380px] w-[760px] bg-transparent"
+        className="h-[640px] w-[820px] bg-transparent"
         aria-hidden
       />
     );
@@ -365,11 +379,41 @@ export function IslandApp() {
     }
   };
 
+  const handleResultCardEnter = () => {
+    // Keep hover alive so moving from an expanded island onto SkillResultCard never collapses it,
+    // while NOT auto-expanding a compact island when reading an enlarged result card.
+    clearTimers();
+    setHovered(true);
+  };
+
   const handleCompactClick = () => {
     if (mode === 'compact' || mode === 'split') {
       clearTimers();
-      const targetTab = media ? 'media' : primaryAgent ? 'agent' : 'media';
+      const targetTab = meetingRecorder.isRecording
+        ? 'meeting'
+        : media
+          ? 'media'
+          : primaryAgent
+            ? 'agent'
+            : 'media';
       setExpanded(true, targetTab);
+    }
+  };
+
+  const handleStartMeetingFromPrompt = async () => {
+    dismissMeetingPrompt();
+    setExpanded(true, 'meeting');
+    if (!useIslandStore.getState().isPinned) {
+      useIslandStore.getState().togglePinned();
+    }
+    if (!useMeetingStore.getState().recorder.isRecording) {
+      try {
+        await useMeetingStore.getState().startRecording({
+          title: meetingAppName ? `${meetingAppName} 会议纪要` : undefined,
+        });
+      } catch {
+        // MeetingPanel surfaces actionError cleanly
+      }
     }
   };
 
@@ -402,7 +446,7 @@ export function IslandApp() {
     <div
       data-island-mode={mode}
       data-modal-kind={modalKind ?? undefined}
-      className="flex h-[380px] w-[760px] flex-col items-center bg-transparent overflow-hidden select-none"
+      className="flex h-[640px] w-[820px] flex-col items-center bg-transparent overflow-hidden select-none"
       style={{ paddingTop: `${topOffsetPx}px` }}
     >
       {/* Top Capsule Row: Main Island + Optional Split Satellite */}
@@ -513,6 +557,16 @@ export function IslandApp() {
                   pomoActive={
                     pomoRunning ? { remainingSec: pomoRemainingSec, phase: pomoPhase } : null
                   }
+                  meetingRecording={
+                    meetingRecorder.isRecording
+                      ? {
+                          isRecording: meetingRecorder.isRecording,
+                          isPaused: meetingRecorder.isPaused,
+                          elapsedSec: meetingRecorder.elapsedSec,
+                          audioLevel: meetingRecorder.audioLevel,
+                        }
+                      : null
+                  }
                   notification={notification}
                   hud={hud}
                   shelfCount={shelfCount}
@@ -559,7 +613,7 @@ export function IslandApp() {
       <AnimatePresence onExitComplete={requestHitBoxSync}>
         {showResultCard && (
           <div
-            onMouseEnter={handleInteractiveEnter}
+            onMouseEnter={handleResultCardEnter}
             onMouseLeave={handleInteractiveLeave}
           >
             <SkillResultCard
@@ -587,7 +641,7 @@ export function IslandApp() {
               <Video className="h-3 w-3" />
             </span>
             <span className="text-[11.5px] font-medium text-zinc-100">
-              检测到 {meetingAppName || '视频会议'} · 开启防录屏隐形提词器？
+              检测到 {meetingAppName || '视频会议'}
             </span>
             <button
               type="button"
@@ -595,7 +649,15 @@ export function IslandApp() {
               className="flex cursor-pointer items-center gap-1 rounded-full bg-emerald-500/90 px-2.5 py-0.5 text-[11px] font-semibold text-zinc-950 transition hover:bg-emerald-400"
             >
               <ShieldCheck className="h-3 w-3" />
-              <span>开启</span>
+              <span>开启提词器</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleStartMeetingFromPrompt()}
+              className="flex cursor-pointer items-center gap-1 rounded-full bg-red-500/90 px-2.5 py-0.5 text-[11px] font-semibold text-white transition hover:bg-red-400"
+            >
+              <Mic className="h-3 w-3" />
+              <span>录音纪要</span>
             </button>
             <button
               type="button"

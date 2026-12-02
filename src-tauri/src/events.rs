@@ -9,8 +9,10 @@ use crate::models::{
     AgentTaskState, ApprovalExpiredPayload, ApprovalRequest, AvDeviceState, CalendarEvent,
     ClipboardItem, CompanionActivityEvent, DragWakePayload, ForegroundContext, FullscreenState,
     GuardMessage, GuardSummaryProgress, HudEvent, IslandNotificationPayload, MediaSnapshot,
-    NativeDropPayload, QuickAskProgress, QuickAskTogglePayload, SkillExecutionResult, SkillManifest,
-    SystemMetrics, TeleprompterAssistProgress, TeleprompterTogglePayload,
+    MeetingRecorderState, MeetingSummaryProgress, MeetingTranscriptUpdatedPayload,
+    NativeDropPayload, OfflineModelStatus, QuickAskProgress, QuickAskTogglePayload,
+    SkillExecutionResult, SkillManifest, SystemMetrics, TeleprompterAssistProgress,
+    TeleprompterTogglePayload, UpdateDownloadProgress,
 };
 
 pub const EVENT_DRAG_WAKE: &str = "island://drag-wake";
@@ -37,6 +39,11 @@ pub const EVENT_GUARD_SUMMARY_PROGRESS: &str = "guard://summary-progress";
 pub const EVENT_SKILLS_UPDATED: &str = "skills://updated";
 pub const EVENT_FULLSCREEN_CHANGED: &str = "island://fullscreen-changed";
 pub const EVENT_CALENDAR_UPDATED: &str = "calendar://updated";
+pub const EVENT_MEETING_STATE_UPDATED: &str = "meeting://state-updated";
+pub const EVENT_MEETING_TRANSCRIPT_UPDATED: &str = "meeting://transcript-updated";
+pub const EVENT_MEETING_SUMMARY_PROGRESS: &str = "meeting://summary-progress";
+pub const EVENT_MEETING_MODEL_DOWNLOAD_PROGRESS: &str = "meeting://model-download-progress";
+pub const EVENT_UPDATER_PROGRESS: &str = "updater://progress";
 
 #[cfg(test)]
 pub type MemoryEventLog = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
@@ -173,5 +180,25 @@ impl EventBus {
 
     pub fn emit_calendar_updated(&self, payload: Option<CalendarEvent>) {
         self.emit_raw(EVENT_CALENDAR_UPDATED, payload);
+    }
+
+    pub fn emit_meeting_state_updated(&self, payload: MeetingRecorderState) {
+        self.emit_raw(EVENT_MEETING_STATE_UPDATED, payload);
+    }
+
+    pub fn emit_meeting_transcript_updated(&self, payload: MeetingTranscriptUpdatedPayload) {
+        self.emit_raw(EVENT_MEETING_TRANSCRIPT_UPDATED, payload);
+    }
+
+    pub fn emit_meeting_summary_progress(&self, payload: MeetingSummaryProgress) {
+        self.emit_raw(EVENT_MEETING_SUMMARY_PROGRESS, payload);
+    }
+
+    pub fn emit_meeting_model_download_progress(&self, payload: OfflineModelStatus) {
+        self.emit_raw(EVENT_MEETING_MODEL_DOWNLOAD_PROGRESS, payload);
+    }
+
+    pub fn emit_updater_progress(&self, payload: UpdateDownloadProgress) {
+        self.emit_raw(EVENT_UPDATER_PROGRESS, payload);
     }
 }

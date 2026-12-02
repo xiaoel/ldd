@@ -23,13 +23,17 @@ use crate::core::companion::CompanionTracker;
 use crate::core::fullscreen::FullscreenWatcher;
 use crate::core::guard::NotificationGuardService;
 use crate::core::hit_test::{classify_drop_zone, HitTestController};
+use crate::core::lyrics::LyricsService;
 use crate::core::mcp::McpService;
+use crate::core::meeting::MeetingService;
+use crate::core::memo::MemoService;
 use crate::core::quick_ask::QuickAskService;
 use crate::core::shelf::ShelfService;
 use crate::core::skills::SkillService;
 use crate::core::storage::Storage;
 use crate::core::system_monitor::SystemMonitor;
 use crate::core::teleprompter::TeleprompterService;
+use crate::core::updater::UpdaterService;
 use crate::events::EventBus;
 use crate::models::{
     DragWakePayload, ForegroundContext, NativeDropPayload, QuickAskTogglePayload,
@@ -77,6 +81,10 @@ pub fn run() {
             let quick_ask = QuickAskService::new(storage.clone(), events.clone());
             let guard = NotificationGuardService::new(storage.clone(), events.clone());
             let calendar = CalendarService::new(storage.clone(), events.clone());
+            let lyrics = LyricsService::new(storage.clone());
+            let memo = MemoService::new(storage.clone());
+            let meeting = MeetingService::new(storage.clone(), shelf.clone(), events.clone());
+            let updater = UpdaterService::new(storage.clone(), events.clone());
             let last_foreground = Arc::new(Mutex::new(None));
             let mcp = McpService::new(
                 settings.mcp_port,
@@ -98,6 +106,10 @@ pub fn run() {
                 quick_ask,
                 guard,
                 calendar,
+                lyrics: lyrics.clone(),
+                memo,
+                meeting,
+                updater,
                 last_foreground: last_foreground.clone(),
                 mcp: mcp.clone(),
                 hit_test: hit_test.clone(),
@@ -170,7 +182,7 @@ pub fn run() {
             }
 
             // 5. Start lightweight background pollers (media, context/AV, companion, telemetry, clipboard)
-            start_media_poller(platform.clone(), events.clone());
+            start_media_poller(platform.clone(), lyrics, events.clone());
             start_context_and_av_poller(platform.clone(), last_foreground, events.clone());
             companion.start_polling(platform.clone());
             system_monitor.start_polling(platform.clone());
@@ -236,6 +248,27 @@ pub fn run() {
             commands::clipboard_paste_item,
             commands::quick_ask_execute,
             commands::quick_ask_paste_back,
+            commands::memo_list,
+            commands::memo_upsert,
+            commands::memo_toggle_pin,
+            commands::memo_toggle_complete,
+            commands::memo_delete,
+            commands::meeting_get_state,
+            commands::meeting_start_recording,
+            commands::meeting_pause_recording,
+            commands::meeting_stop_recording,
+            commands::meeting_list_notes,
+            commands::meeting_get_note,
+            commands::meeting_delete_note,
+            commands::meeting_summarize_note,
+            commands::meeting_export_to_shelf,
+            commands::stt_set_api_key,
+            commands::stt_get_offline_model_status,
+            commands::stt_download_offline_model,
+            commands::stt_delete_offline_model,
+            commands::updater_check,
+            commands::updater_install,
+            commands::updater_get_status,
             commands::config_get,
             commands::config_update,
             commands::config_set_api_key,
@@ -535,19 +568,28 @@ fn setup_system_tray(
 
 fn start_media_poller(
     platform: Arc<dyn crate::platform::PlatformAdapter>,
+    lyrics: LyricsService,
     events: EventBus,
 ) {
     tauri::async_runtime::spawn(async move {
         let mut last_snapshot = None;
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
+        let mut interval = tokio::time::interval(Duration::from_millis(500));
         loop {
             interval.tick().await;
             let platform_ref = platform.clone();
-            let next_snapshot =
-                tokio::task::spawn_blocking(move || platform_ref.get_media_snapshot())
-                    .await
-                    .ok()
-                    .flatten();
+            let lyrics_ref = lyrics.clone();
+            let next_snapshot = tokio::task::spawn_blocking(move || {
+                let mut snap = platform_ref.get_media_snapshot();
+                if let Some(ref mut s) = snap {
+                    lyrics_ref.enrich_snapshot(s);
+                } else {
+                    lyrics_ref.reset_clock();
+                }
+                snap
+            })
+            .await
+            .ok()
+            .flatten();
 
             if next_snapshot != last_snapshot {
                 last_snapshot = next_snapshot.clone();

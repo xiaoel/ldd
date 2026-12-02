@@ -44,6 +44,16 @@ jobs:
           components: clippy
           targets: ${{ matrix.rust_targets }}
 
+      - name: Configure Xcode libclang for universal macOS builds
+        if: matrix.platform == 'macos-latest'
+        shell: bash
+        run: |
+          XCODE_LIBCLANG="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          if [ -d "$XCODE_LIBCLANG" ]; then
+            echo "LIBCLANG_PATH=$XCODE_LIBCLANG" >> "$GITHUB_ENV"
+            echo "Configured LIBCLANG_PATH=$XCODE_LIBCLANG"
+          fi
+
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
         with:

@@ -28,9 +28,9 @@ export function DragMorphView() {
   const [hoverZone, setHoverZone] = useState<'shelf' | 'magic' | null>(null);
   const [mimeFilter, setMimeFilter] = useState<FilterPreset>('all');
 
-  // Canvas center is 380px; infer active side from cursorX when native dragging
+  // Canvas center is 410px (half of 820px); infer active side from cursorX when native dragging
   const activeSide: 'shelf' | 'magic' =
-    hoverZone ?? (dragCursorX < 380 ? 'shelf' : 'magic');
+    hoverZone ?? (dragCursorX < 410 ? 'shelf' : 'magic');
 
   const visibleSkills =
     mimeFilter === 'all'

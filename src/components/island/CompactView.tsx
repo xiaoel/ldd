@@ -36,6 +36,12 @@ interface CompactViewProps {
   media: MediaSnapshot | null;
   primaryAgent: AgentTaskState | null;
   pomoActive: { remainingSec: number; phase: PomodoroPhase } | null;
+  meetingRecording?: {
+    isRecording: boolean;
+    isPaused: boolean;
+    elapsedSec: number;
+    audioLevel: number;
+  } | null;
   notification: IslandNotificationPayload | null;
   hud: HudEvent | null;
   shelfCount: number;
@@ -86,6 +92,7 @@ export function CompactView({
   media,
   primaryAgent,
   pomoActive,
+  meetingRecording,
   notification,
   hud,
   shelfCount,
@@ -172,6 +179,57 @@ export function CompactView({
               {notification.body}
             </span>
           )}
+        </div>
+      </div>
+    );
+  }
+
+  // Active Meeting Recording (high visibility pulsing dot + live MM:SS timer)
+  if (meetingRecording?.isRecording) {
+    const safeSec = Math.max(0, Math.floor(meetingRecording.elapsedSec || 0));
+    const mm = String(Math.floor(safeSec / 60)).padStart(2, '0');
+    const ss = String(safeSec % 60).padStart(2, '0');
+    const level = meetingRecording.isPaused
+      ? 0.12
+      : Math.max(0.18, Math.min(1, meetingRecording.audioLevel || 0.35));
+
+    return (
+      <div className="flex h-full w-full items-center justify-between gap-2 px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center">
+            {!meetingRecording.isPaused && (
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-500 opacity-75" />
+            )}
+            <span
+              className={`relative inline-flex h-2 w-2 rounded-full ${
+                meetingRecording.isPaused ? 'bg-amber-400' : 'bg-red-500'
+              }`}
+            />
+          </span>
+          <span className="truncate text-[11.5px] font-medium text-zinc-100">
+            {meetingRecording.isPaused ? '会议录音已暂停' : '会议录音中'}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="flex h-3 items-center gap-[2px]" aria-hidden>
+            {[0.6, 1, 0.72].map((w, i) => (
+              <span
+                key={i}
+                className={`w-[2px] rounded-full transition-all duration-150 ${
+                  meetingRecording.isPaused ? 'bg-amber-300/60' : 'bg-red-400'
+                }`}
+                style={{ height: `${Math.max(22, Math.round(level * w * 100))}%` }}
+              />
+            ))}
+          </div>
+          <span
+            className={`font-mono-num text-[11.5px] font-semibold ${
+              meetingRecording.isPaused ? 'text-amber-300' : 'text-red-300'
+            }`}
+          >
+            {mm}:{ss}
+          </span>
         </div>
       </div>
     );

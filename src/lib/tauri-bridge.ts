@@ -19,6 +19,11 @@ import {
   type GuardSettings,
   type McpConnectionInfo,
   type MediaSnapshot,
+  type MeetingAudioSource,
+  type MeetingNote,
+  type MeetingRecorderState,
+  type MemoItem,
+  type OfflineModelStatus,
   type PartialAppSettings,
   type QuickAskRequest,
   type ShelfItem,
@@ -26,10 +31,14 @@ import {
   type SkillImportResult,
   type SkillManifest,
   type SkillUpsertPayload,
+  type SttMode,
+  type SttSettings,
   type SystemMetrics,
   type TeleprompterAssistMode,
   type TeleprompterAssistRequest,
   type TeleprompterScriptPayload,
+  type UpdateDownloadProgress,
+  type UpdateInfo,
 } from '@contracts/ipc';
 import { guessKindFromMime, guessMimeFromName } from './format';
 
@@ -212,6 +221,16 @@ export const DEFAULT_GUARD_SETTINGS: GuardSettings = {
   autoSummarizeCount: 5,
 };
 
+export const DEFAULT_STT_SETTINGS: SttSettings = {
+  mode: 'cloud',
+  audioSource: 'system_and_mic',
+  cloudBaseUrl: '',
+  cloudModel: 'whisper-1',
+  language: 'zh',
+  localModelId: 'whisper-tiny',
+  hasCloudApiKey: false,
+};
+
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   launchAtStartup: false,
   locale: 'zh-CN',
@@ -246,6 +265,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     refreshMinutes: 15,
   },
   guard: structuredClone(DEFAULT_GUARD_SETTINGS),
+  stt: structuredClone(DEFAULT_STT_SETTINGS),
 };
 
 export const DEFAULT_TELEPROMPTER_SCRIPT: TeleprompterScriptPayload = {
@@ -358,6 +378,7 @@ function loadMockSettings(): AppSettings {
       teleprompter: { ...DEFAULT_APP_SETTINGS.teleprompter, ...(parsed.teleprompter ?? {}) },
       calendar: { ...DEFAULT_APP_SETTINGS.calendar, ...(parsed.calendar ?? {}) },
       guard: { ...DEFAULT_GUARD_SETTINGS, ...(parsed.guard ?? {}) },
+      stt: { ...DEFAULT_STT_SETTINGS, ...(parsed.stt ?? {}) },
     };
   } catch {
     return structuredClone(DEFAULT_APP_SETTINGS);
@@ -443,6 +464,135 @@ let mockClipboard: ClipboardItem[] = [
     createdAt: Date.now() - 510_000,
   },
 ];
+
+let mockMemos: MemoItem[] = [
+  {
+    id: 'memo_seed_1',
+    title: 'v1.1 发布前验收清单',
+    content:
+      '- [x] 灵动岛主窗口放宽至 820×640 透明画布\n- [ ] 验证会议纪要双引擎转写与离线模型下载\n- [ ] 检查 GitHub 一键更新安装包校验流程',
+    pinned: true,
+    completed: false,
+    createdAt: Date.now() - 3_600_000,
+    updatedAt: Date.now() - 1_200_000,
+  },
+  {
+    id: 'memo_seed_2',
+    title: '接口联调备注',
+    content: '所有 IPC 命令统一走 `shared/contracts/ipc.ts` 契约，禁止明文落盘 API Key。',
+    pinned: false,
+    completed: false,
+    createdAt: Date.now() - 7_200_000,
+    updatedAt: Date.now() - 5_400_000,
+  },
+];
+
+let mockOfflineModel: OfflineModelStatus = {
+  modelId: 'whisper-tiny',
+  name: 'Whisper Tiny（多语言离线语音模型，约 151MB）',
+  sizeMb: 151,
+  installed: false,
+  downloading: false,
+  progress: 0,
+  downloadedBytes: 0,
+  totalBytes: 151 * 1024 * 1024,
+};
+
+let mockMeetingNotes: MeetingNote[] = [
+  {
+    id: 'meeting_seed_1',
+    title: 'IslandAI 产品架构周会',
+    audioSource: 'system_and_mic',
+    sttMode: 'cloud',
+    durationSec: 428,
+    transcript:
+      '[00:08] 产品：这周重点解决分析结果框截断、备忘录、会议纪要和一键更新四大需求。\n[01:15] 客户端：主窗口透明画布已经放宽到 820x640，支持结果卡放大与 Markdown 渲染。\n[03:42] 研发：会议纪要同时支持云端 Whisper API 和本地约 150MB 离线模型按需下载。',
+    summaryMarkdown:
+      '## 会议核心结论\n- **分析结果卡片**：放宽画布至 `820×640`，默认支持 Markdown 渲染与一键放大/存备忘。\n- **会议纪要双引擎**：支持系统声+麦克风采集，可在云端 API 与本地离线模型之间自由切换。\n\n## 行动待办\n- [x] 完成 IPC 契约定义\n- [ ] 完成前后端联调与打包校验',
+    status: 'completed',
+    createdAt: Date.now() - 86_400_000,
+    updatedAt: Date.now() - 86_000_000,
+  },
+];
+
+let mockMeetingRecorder: MeetingRecorderState = {
+  isRecording: false,
+  isPaused: false,
+  elapsedSec: 0,
+  audioLevel: 0,
+  audioSource: 'system_and_mic',
+  sttMode: 'cloud',
+  liveTranscript: '',
+};
+
+let mockMeetingTickTimer: number | null = null;
+let mockModelDownloadTimer: number | null = null;
+let mockUpdaterTimer: number | null = null;
+
+let mockUpdateInfo: UpdateInfo = {
+  currentVersion: '1.0.4',
+  latestVersion: '1.1.0',
+  hasUpdate: true,
+  releaseName: 'IslandAI v1.1.0 — 备忘录、会议纪要与一键更新',
+  releaseNotes:
+    '### 本次更新亮点\n- 新增 **Markdown 渲染** 与可放大分析结果卡片，一键收藏到备忘录\n- 新增 **备忘录** 与 **会议纪要**（支持云端 Whisper 与 151MB 本地离线模型）\n- 增强 **实时同步歌词** 展示与 **GitHub 一键自动更新**',
+  publishedAt: new Date(Date.now() - 3_600_000).toISOString(),
+  releaseUrl: 'https://github.com/xiaoel/ldd/releases/tag/v1.1.0',
+  assetName: 'IslandAI_1.1.0_x64-setup.exe',
+  assetSizeBytes: 18_450_000,
+  downloadUrl: 'https://github.com/xiaoel/ldd/releases/download/v1.1.0/IslandAI_1.1.0_x64-setup.exe',
+  sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+};
+
+let mockUpdateProgress: UpdateDownloadProgress = {
+  status: 'idle',
+  downloadedBytes: 0,
+  totalBytes: 0,
+  progress: 0,
+};
+
+function runMockMeetingSummarize(noteId: string): { noteId: string } {
+  const note = mockMeetingNotes.find((n) => n.id === noteId);
+  const title = note?.title || '未命名会议';
+  const fullSummary =
+    `## ${title} · AI 纪要\n\n` +
+    `### 核心议题与结论\n` +
+    `- 明确了本次会议的核心目标与交付节奏，相关成员已同步最新进展。\n` +
+    `- 建议将关键结论同步至 **备忘录** 或导出 `.concat('`.md`', ' 至 **AirShelf** 方便分发。\n\n') +
+    `### 行动待办\n` +
+    `- [ ] 跟进关键节点进度并在下次例会复盘\n` +
+    `- [ ] 整理会议输出文档并同步干系人`;
+
+  const chunks = fullSummary.match(/.{1,16}/gs) ?? [fullSummary];
+  let idx = 0;
+  let acc = '';
+  const timer = window.setInterval(() => {
+    if (idx < chunks.length) {
+      const delta = chunks[idx];
+      acc += delta;
+      idx += 1;
+      void emitBridgeEvent(EVENTS.MEETING_SUMMARY_PROGRESS, {
+        noteId,
+        status: 'running',
+        streamChunk: delta,
+        summaryMarkdown: acc,
+      });
+    } else {
+      window.clearInterval(timer);
+      mockMeetingNotes = mockMeetingNotes.map((n) =>
+        n.id === noteId
+          ? { ...n, summaryMarkdown: fullSummary, status: 'completed', updatedAt: Date.now() }
+          : n,
+      );
+      void emitBridgeEvent(EVENTS.MEETING_SUMMARY_PROGRESS, {
+        noteId,
+        status: 'completed',
+        summaryMarkdown: fullSummary,
+      });
+    }
+  }, 65);
+  return { noteId };
+}
 
 function persistMockSettings(): void {
   try {
@@ -641,7 +791,7 @@ function runMockSkillExecution(skillId: string, inputs: ShelfItem[]): { runId: s
       `Studio macro photography of minimalist matte obsidian hardware resting on honed basalt slate, soft directional rim lighting from 45 degrees, subtle brushed titanium specular highlights, shallow depth of field, 85mm f/1.8 lens, architectural shadows, ultra-clean commercial campaign aesthetic, zero clutter --ar 16:9 --stylize 150`,
     'builtin.image.ocr':
       `【OCR 提取正文 · ${inputLabel}】\n` +
-      `IslandAI v0.5 架构核心原则：\n1. 固定 760×380 透明无边框大画布 + 动态 HitRect 精准穿透\n2. P0~P8 优先级仲裁状态机，审批闸门永不误折叠`,
+      `IslandAI v0.5 架构核心原则：\n1. 固定 820×640 透明无边框大画布 + 动态 HitRect 精准穿透\n2. P0~P8 优先级仲裁状态机，审批闸门永不误折叠`,
     'builtin.doc.insight':
       `【数据核心洞察 · ${inputLabel}】\n` +
       `• 异常流量峰值集中在「桌面 AI 工作流」与「防录屏提词」两类场景，互动率高出均值 3.4×。\n` +
@@ -897,7 +1047,7 @@ async function handleMockCommand<K extends CommandName>(
         safeAreaBottom: 48,
         hasNotch: false,
         notchRect: null,
-        canvasOriginX: Math.max(0, Math.round(((window.innerWidth || 1920) - 760) / 2)),
+        canvasOriginX: Math.max(0, Math.round(((window.innerWidth || 1920) - 820) / 2)),
         canvasOriginY: 0,
       };
       return metrics as CommandContractMap[K]['result'];
@@ -1378,6 +1528,440 @@ async function handleMockCommand<K extends CommandName>(
       return undefined as CommandContractMap[K]['result'];
     }
 
+    case COMMANDS.MEMO_LIST: {
+      const q = ((args as { query?: string } | undefined)?.query ?? '').trim().toLowerCase();
+      const sorted = [...mockMemos]
+        .filter((m) => {
+          if (!q) return true;
+          return (
+            m.title.toLowerCase().includes(q) || m.content.toLowerCase().includes(q)
+          );
+        })
+        .sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          if (a.completed !== b.completed) return a.completed ? 1 : -1;
+          return b.updatedAt - a.updatedAt;
+        });
+      return sorted as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEMO_UPSERT: {
+      const payload = args as CommandContractMap[typeof COMMANDS.MEMO_UPSERT]['args'];
+      const now = Date.now();
+      const existing = payload.id ? mockMemos.find((m) => m.id === payload.id) : undefined;
+      if (existing) {
+        const updated: MemoItem = {
+          ...existing,
+          title: payload.title.trim() || '未命名备忘',
+          content: payload.content,
+          pinned: payload.pinned ?? existing.pinned,
+          completed: payload.completed ?? existing.completed,
+          updatedAt: now,
+        };
+        mockMemos = mockMemos.map((m) => (m.id === updated.id ? updated : m));
+        return updated as CommandContractMap[K]['result'];
+      }
+      const created: MemoItem = {
+        id: `memo_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        title: payload.title.trim() || '快速备忘',
+        content: payload.content,
+        pinned: Boolean(payload.pinned),
+        completed: Boolean(payload.completed),
+        createdAt: now,
+        updatedAt: now,
+      };
+      mockMemos = [created, ...mockMemos];
+      return created as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEMO_TOGGLE_PIN: {
+      const { id } = args as { id: string };
+      let updated: MemoItem | undefined;
+      mockMemos = mockMemos.map((m) => {
+        if (m.id === id) {
+          updated = { ...m, pinned: !m.pinned, updatedAt: Date.now() };
+          return updated;
+        }
+        return m;
+      });
+      return (updated ?? mockMemos[0]) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEMO_TOGGLE_COMPLETE: {
+      const { id } = args as { id: string };
+      let updated: MemoItem | undefined;
+      mockMemos = mockMemos.map((m) => {
+        if (m.id === id) {
+          updated = { ...m, completed: !m.completed, updatedAt: Date.now() };
+          return updated;
+        }
+        return m;
+      });
+      return (updated ?? mockMemos[0]) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEMO_DELETE: {
+      const { id } = args as { id: string };
+      mockMemos = mockMemos.filter((m) => m.id !== id);
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEETING_GET_STATE:
+      return { ...mockMeetingRecorder } as CommandContractMap[K]['result'];
+
+    case COMMANDS.MEETING_START_RECORDING: {
+      const payload = (args ?? {}) as CommandContractMap[typeof COMMANDS.MEETING_START_RECORDING]['args'];
+      const now = Date.now();
+      const noteId = `meeting_${now}_${Math.random().toString(36).slice(2, 6)}`;
+      const audioSource: MeetingAudioSource =
+        payload.audioSource ?? mockSettings.stt?.audioSource ?? 'system_and_mic';
+      const sttMode: SttMode = payload.sttMode ?? mockSettings.stt?.mode ?? 'cloud';
+      const title =
+        payload.title?.trim() ||
+        `会议纪要 ${new Date().toTimeString().slice(0, 5)}`;
+
+      const newNote: MeetingNote = {
+        id: noteId,
+        title,
+        audioSource,
+        sttMode,
+        durationSec: 0,
+        transcript: '',
+        summaryMarkdown: '',
+        status: 'recording',
+        createdAt: now,
+        updatedAt: now,
+      };
+      mockMeetingNotes = [newNote, ...mockMeetingNotes];
+      mockMeetingRecorder = {
+        activeNoteId: noteId,
+        isRecording: true,
+        isPaused: false,
+        elapsedSec: 0,
+        audioLevel: 0.25,
+        audioSource,
+        sttMode,
+        liveTranscript: '',
+        statusText: sttMode === 'local' ? '本地离线转写就绪' : '云端转写就绪',
+      };
+
+      if (mockMeetingTickTimer !== null) {
+        window.clearInterval(mockMeetingTickTimer);
+      }
+      const demoLines = [
+        '大家下午好，我们先快速过一下本周的核心里程碑。',
+        '前端已经把结果卡片放宽并接入安全 Markdown 渲染，不再出现原始星号。',
+        '会议纪要支持系统声音与麦克风混录，离线模型按需下载不占安装包体积。',
+        '接下来确认 GitHub 一键更新的 SHA-256 校验与静默安装体验。',
+      ];
+      let lineIdx = 0;
+      mockMeetingTickTimer = window.setInterval(() => {
+        if (!mockMeetingRecorder.isRecording) {
+          if (mockMeetingTickTimer !== null) {
+            window.clearInterval(mockMeetingTickTimer);
+            mockMeetingTickTimer = null;
+          }
+          return;
+        }
+        if (mockMeetingRecorder.isPaused) {
+          mockMeetingRecorder = { ...mockMeetingRecorder, audioLevel: 0.04 };
+          void emitBridgeEvent(EVENTS.MEETING_STATE_UPDATED, { ...mockMeetingRecorder });
+          return;
+        }
+        const nextSec = mockMeetingRecorder.elapsedSec + 1;
+        const level = Number((0.18 + Math.random() * 0.72).toFixed(2));
+        let transcript = mockMeetingRecorder.liveTranscript;
+        if (nextSec % 4 === 0 && lineIdx < demoLines.length) {
+          const mm = String(Math.floor(nextSec / 60)).padStart(2, '0');
+          const ss = String(nextSec % 60).padStart(2, '0');
+          const chunk = `[${mm}:${ss}] ${demoLines[lineIdx]}`;
+          lineIdx += 1;
+          transcript = transcript ? `${transcript}\n${chunk}` : chunk;
+          mockMeetingNotes = mockMeetingNotes.map((n) =>
+            n.id === noteId
+              ? { ...n, transcript, durationSec: nextSec, updatedAt: Date.now() }
+              : n,
+          );
+          void emitBridgeEvent(EVENTS.MEETING_TRANSCRIPT_UPDATED, {
+            noteId,
+            transcript,
+            latestChunk: chunk,
+          });
+        }
+        mockMeetingRecorder = {
+          ...mockMeetingRecorder,
+          elapsedSec: nextSec,
+          audioLevel: level,
+          liveTranscript: transcript,
+        };
+        void emitBridgeEvent(EVENTS.MEETING_STATE_UPDATED, { ...mockMeetingRecorder });
+      }, 1000);
+
+      void emitBridgeEvent(EVENTS.MEETING_STATE_UPDATED, { ...mockMeetingRecorder });
+      return { ...mockMeetingRecorder } as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEETING_PAUSE_RECORDING: {
+      const { paused } = args as { paused: boolean };
+      mockMeetingRecorder = {
+        ...mockMeetingRecorder,
+        isPaused: paused,
+        audioLevel: paused ? 0.03 : 0.25,
+        statusText: paused ? '录音已暂停' : '正在实时录音',
+      };
+      void emitBridgeEvent(EVENTS.MEETING_STATE_UPDATED, { ...mockMeetingRecorder });
+      return { ...mockMeetingRecorder } as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEETING_STOP_RECORDING: {
+      if (mockMeetingTickTimer !== null) {
+        window.clearInterval(mockMeetingTickTimer);
+        mockMeetingTickTimer = null;
+      }
+      const noteId = mockMeetingRecorder.activeNoteId;
+      const elapsed = mockMeetingRecorder.elapsedSec;
+      const transcript =
+        mockMeetingRecorder.liveTranscript ||
+        '[00:02] 本次会议已完成录音，正在生成结构化 AI 纪要。';
+      mockMeetingRecorder = {
+        ...mockMeetingRecorder,
+        activeNoteId: undefined,
+        isRecording: false,
+        isPaused: false,
+        audioLevel: 0,
+        statusText: '正在生成 AI 纪要...',
+      };
+      void emitBridgeEvent(EVENTS.MEETING_STATE_UPDATED, { ...mockMeetingRecorder });
+
+      let target = mockMeetingNotes.find((n) => n.id === noteId);
+      if (target) {
+        target = {
+          ...target,
+          durationSec: Math.max(1, elapsed),
+          transcript,
+          status: 'summarizing',
+          updatedAt: Date.now(),
+        };
+        mockMeetingNotes = mockMeetingNotes.map((n) => (n.id === target!.id ? target! : n));
+      } else {
+        target = {
+          id: `meeting_${Date.now()}`,
+          title: '快速会议纪要',
+          audioSource: mockMeetingRecorder.audioSource,
+          sttMode: mockMeetingRecorder.sttMode,
+          durationSec: Math.max(1, elapsed),
+          transcript,
+          summaryMarkdown: '',
+          status: 'summarizing',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        mockMeetingNotes = [target, ...mockMeetingNotes];
+      }
+      runMockMeetingSummarize(target.id);
+      return { ...target } as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEETING_LIST_NOTES: {
+      const payload = (args ?? {}) as { query?: string; limit?: number };
+      const q = (payload.query ?? '').trim().toLowerCase();
+      const filtered = mockMeetingNotes
+        .filter((n) => {
+          if (!q) return true;
+          return (
+            n.title.toLowerCase().includes(q) ||
+            n.transcript.toLowerCase().includes(q) ||
+            n.summaryMarkdown.toLowerCase().includes(q)
+          );
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+      return filtered.slice(0, payload.limit ?? 50) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEETING_GET_NOTE: {
+      const { id } = args as { id: string };
+      const found = mockMeetingNotes.find((n) => n.id === id) ?? null;
+      return (found ? { ...found } : null) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEETING_DELETE_NOTE: {
+      const { id } = args as { id: string };
+      mockMeetingNotes = mockMeetingNotes.filter((n) => n.id !== id);
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEETING_SUMMARIZE_NOTE: {
+      const { id } = args as { id: string };
+      mockMeetingNotes = mockMeetingNotes.map((n) =>
+        n.id === id ? { ...n, status: 'summarizing', updatedAt: Date.now() } : n,
+      );
+      return runMockMeetingSummarize(id) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEETING_EXPORT_TO_SHELF: {
+      const { id } = args as { id: string };
+      const note = mockMeetingNotes.find((n) => n.id === id);
+      const md =
+        note?.summaryMarkdown ||
+        `# ${note?.title ?? '会议纪要'}\n\n${note?.transcript ?? ''}`;
+      const safeTitle = (note?.title ?? '会议纪要').replace(/[\\/:*?"<>|]/g, '_');
+      const shelfItem: ShelfItem = {
+        id: `shelf_meeting_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'file',
+        name: `${safeTitle}.md`,
+        previewText: md.slice(0, 180),
+        mimeType: 'text/markdown',
+        sizeBytes: new TextEncoder().encode(md).length,
+        createdAt: Date.now(),
+      };
+      mockShelf = [shelfItem, ...mockShelf];
+      return shelfItem as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.STT_SET_API_KEY: {
+      const { apiKey } = args as { apiKey: string };
+      const saved = apiKey.trim().length > 0;
+      mockSettings = {
+        ...mockSettings,
+        stt: { ...(mockSettings.stt ?? DEFAULT_STT_SETTINGS), hasCloudApiKey: saved },
+      };
+      persistMockSettings();
+      return saved as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.STT_GET_OFFLINE_MODEL_STATUS:
+      return { ...mockOfflineModel } as CommandContractMap[K]['result'];
+
+    case COMMANDS.STT_DOWNLOAD_OFFLINE_MODEL: {
+      if (mockOfflineModel.installed) {
+        return { ...mockOfflineModel } as CommandContractMap[K]['result'];
+      }
+      if (mockModelDownloadTimer !== null) {
+        window.clearInterval(mockModelDownloadTimer);
+      }
+      mockOfflineModel = {
+        ...mockOfflineModel,
+        downloading: true,
+        progress: 4,
+        downloadedBytes: Math.round(mockOfflineModel.totalBytes * 0.04),
+        error: undefined,
+      };
+      void emitBridgeEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, { ...mockOfflineModel });
+      mockModelDownloadTimer = window.setInterval(() => {
+        const nextPct = Math.min(100, mockOfflineModel.progress + 12);
+        const done = nextPct >= 100;
+        mockOfflineModel = {
+          ...mockOfflineModel,
+          downloading: !done,
+          installed: done,
+          progress: nextPct,
+          downloadedBytes: done
+            ? mockOfflineModel.totalBytes
+            : Math.round((mockOfflineModel.totalBytes * nextPct) / 100),
+          path: done ? 'C:\\Users\\Demo\\AppData\\Local\\IslandAI\\models\\whisper-tiny.bin' : undefined,
+        };
+        void emitBridgeEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, { ...mockOfflineModel });
+        if (done && mockModelDownloadTimer !== null) {
+          window.clearInterval(mockModelDownloadTimer);
+          mockModelDownloadTimer = null;
+        }
+      }, 280);
+      return { ...mockOfflineModel } as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.STT_DELETE_OFFLINE_MODEL: {
+      if (mockModelDownloadTimer !== null) {
+        window.clearInterval(mockModelDownloadTimer);
+        mockModelDownloadTimer = null;
+      }
+      mockOfflineModel = {
+        ...mockOfflineModel,
+        installed: false,
+        downloading: false,
+        progress: 0,
+        downloadedBytes: 0,
+        error: undefined,
+        path: undefined,
+      };
+      void emitBridgeEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, { ...mockOfflineModel });
+      return { ...mockOfflineModel } as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.UPDATER_CHECK: {
+      mockUpdateProgress = {
+        status: mockUpdateInfo.hasUpdate ? 'available' : 'up_to_date',
+        latestVersion: mockUpdateInfo.latestVersion,
+        downloadedBytes: 0,
+        totalBytes: mockUpdateInfo.assetSizeBytes ?? 0,
+        progress: 0,
+        message: mockUpdateInfo.hasUpdate
+          ? `发现新版本 v${mockUpdateInfo.latestVersion}`
+          : '已是最新版本',
+      };
+      void emitBridgeEvent(EVENTS.UPDATER_PROGRESS, { ...mockUpdateProgress });
+      return { ...mockUpdateInfo } as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.UPDATER_GET_STATUS:
+      return { ...mockUpdateProgress } as CommandContractMap[K]['result'];
+
+    case COMMANDS.UPDATER_INSTALL: {
+      if (mockUpdaterTimer !== null) {
+        window.clearInterval(mockUpdaterTimer);
+      }
+      const total = mockUpdateInfo.assetSizeBytes ?? 18_450_000;
+      let pct = 0;
+      mockUpdateProgress = {
+        status: 'downloading',
+        latestVersion: mockUpdateInfo.latestVersion,
+        downloadedBytes: 0,
+        totalBytes: total,
+        progress: 0,
+        message: '正在从 GitHub 下载更新安装包...',
+      };
+      void emitBridgeEvent(EVENTS.UPDATER_PROGRESS, { ...mockUpdateProgress });
+      mockUpdaterTimer = window.setInterval(() => {
+        pct = Math.min(100, pct + 20);
+        if (pct < 100) {
+          mockUpdateProgress = {
+            status: 'downloading',
+            latestVersion: mockUpdateInfo.latestVersion,
+            downloadedBytes: Math.round((total * pct) / 100),
+            totalBytes: total,
+            progress: pct,
+            message: `正在下载 ${mockUpdateInfo.assetName ?? '安装包'} (${pct}%)`,
+          };
+          void emitBridgeEvent(EVENTS.UPDATER_PROGRESS, { ...mockUpdateProgress });
+        } else {
+          if (mockUpdaterTimer !== null) {
+            window.clearInterval(mockUpdaterTimer);
+            mockUpdaterTimer = null;
+          }
+          mockUpdateProgress = {
+            status: 'verifying',
+            latestVersion: mockUpdateInfo.latestVersion,
+            downloadedBytes: total,
+            totalBytes: total,
+            progress: 100,
+            message: '正在校验 SHA-256 完整性...',
+          };
+          void emitBridgeEvent(EVENTS.UPDATER_PROGRESS, { ...mockUpdateProgress });
+          window.setTimeout(() => {
+            mockUpdateProgress = {
+              status: 'installing',
+              latestVersion: mockUpdateInfo.latestVersion,
+              downloadedBytes: total,
+              totalBytes: total,
+              progress: 100,
+              message: '校验通过，正在启动安装程序并自动重启...',
+            };
+            void emitBridgeEvent(EVENTS.UPDATER_PROGRESS, { ...mockUpdateProgress });
+          }, 800);
+        }
+      }, 320);
+      return undefined as CommandContractMap[K]['result'];
+    }
+
     case COMMANDS.CONFIG_GET:
       return structuredClone(mockSettings) as CommandContractMap[K]['result'];
 
@@ -1395,6 +1979,9 @@ async function handleMockCommand<K extends CommandName>(
         guard: patch.guard
           ? { ...DEFAULT_GUARD_SETTINGS, ...patch.guard }
           : (mockSettings.guard ?? structuredClone(DEFAULT_GUARD_SETTINGS)),
+        stt: patch.stt
+          ? { ...(mockSettings.stt ?? DEFAULT_STT_SETTINGS), ...patch.stt }
+          : (mockSettings.stt ?? structuredClone(DEFAULT_STT_SETTINGS)),
       };
       persistMockSettings();
       return structuredClone(mockSettings) as CommandContractMap[K]['result'];
@@ -1472,6 +2059,99 @@ export async function listAgentTasks(): Promise<AgentTaskState[]> {
   } catch {
     return [];
   }
+}
+
+// Memo helpers (M15)
+export async function listMemos(query?: string): Promise<MemoItem[]> {
+  return invokeCommand(COMMANDS.MEMO_LIST, query ? { query } : {});
+}
+
+export async function upsertMemoItem(
+  payload: CommandContractMap[typeof COMMANDS.MEMO_UPSERT]['args'],
+): Promise<MemoItem> {
+  return invokeCommand(COMMANDS.MEMO_UPSERT, payload);
+}
+
+export async function toggleMemoPin(id: string): Promise<MemoItem> {
+  return invokeCommand(COMMANDS.MEMO_TOGGLE_PIN, { id });
+}
+
+export async function toggleMemoComplete(id: string): Promise<MemoItem> {
+  return invokeCommand(COMMANDS.MEMO_TOGGLE_COMPLETE, { id });
+}
+
+export async function deleteMemoItem(id: string): Promise<void> {
+  return invokeCommand(COMMANDS.MEMO_DELETE, { id });
+}
+
+// Meeting Notes & Dual-Engine STT helpers (M16)
+export async function getMeetingRecorderState(): Promise<MeetingRecorderState> {
+  return invokeCommand(COMMANDS.MEETING_GET_STATE);
+}
+
+export async function startMeetingRecording(
+  payload?: CommandContractMap[typeof COMMANDS.MEETING_START_RECORDING]['args'],
+): Promise<MeetingRecorderState> {
+  return invokeCommand(COMMANDS.MEETING_START_RECORDING, payload ?? {});
+}
+
+export async function pauseMeetingRecording(paused: boolean): Promise<MeetingRecorderState> {
+  return invokeCommand(COMMANDS.MEETING_PAUSE_RECORDING, { paused });
+}
+
+export async function stopMeetingRecording(): Promise<MeetingNote> {
+  return invokeCommand(COMMANDS.MEETING_STOP_RECORDING);
+}
+
+export async function listMeetingNotes(
+  payload?: CommandContractMap[typeof COMMANDS.MEETING_LIST_NOTES]['args'],
+): Promise<MeetingNote[]> {
+  return invokeCommand(COMMANDS.MEETING_LIST_NOTES, payload ?? {});
+}
+
+export async function getMeetingNote(id: string): Promise<MeetingNote | null> {
+  return invokeCommand(COMMANDS.MEETING_GET_NOTE, { id });
+}
+
+export async function deleteMeetingNote(id: string): Promise<void> {
+  return invokeCommand(COMMANDS.MEETING_DELETE_NOTE, { id });
+}
+
+export async function summarizeMeetingNote(id: string): Promise<{ noteId: string }> {
+  return invokeCommand(COMMANDS.MEETING_SUMMARIZE_NOTE, { id });
+}
+
+export async function exportMeetingNoteToShelf(id: string): Promise<ShelfItem> {
+  return invokeCommand(COMMANDS.MEETING_EXPORT_TO_SHELF, { id });
+}
+
+export async function setSttCloudApiKey(apiKey: string): Promise<boolean> {
+  return invokeCommand(COMMANDS.STT_SET_API_KEY, { apiKey });
+}
+
+export async function getOfflineSttModelStatus(): Promise<OfflineModelStatus> {
+  return invokeCommand(COMMANDS.STT_GET_OFFLINE_MODEL_STATUS);
+}
+
+export async function downloadOfflineSttModel(): Promise<OfflineModelStatus> {
+  return invokeCommand(COMMANDS.STT_DOWNLOAD_OFFLINE_MODEL);
+}
+
+export async function deleteOfflineSttModel(): Promise<OfflineModelStatus> {
+  return invokeCommand(COMMANDS.STT_DELETE_OFFLINE_MODEL);
+}
+
+// Auto-Updater helpers (M17)
+export async function checkAppUpdate(): Promise<UpdateInfo> {
+  return invokeCommand(COMMANDS.UPDATER_CHECK);
+}
+
+export async function installAppUpdate(): Promise<void> {
+  return invokeCommand(COMMANDS.UPDATER_INSTALL);
+}
+
+export async function getAppUpdateStatus(): Promise<UpdateDownloadProgress> {
+  return invokeCommand(COMMANDS.UPDATER_GET_STATUS);
 }
 
 /** Helpers for Demo Sandbox to keep browser mock state synchronized */

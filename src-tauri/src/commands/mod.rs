@@ -9,10 +9,12 @@ use crate::models::{
     today_start_millis, AgentTaskState, AppSettings, ApprovalDecision, AvDeviceState, CalendarEvent,
     ClipboardItem, DailyStatsSummary, DisplayMetrics, ForegroundContext, GuardIngestPayload,
     GuardMessage, GuardMessagePriority, GuardSummaryResponse, HitRect, McpConnectionInfo,
-    MediaCommand, MediaControlAction, MediaSnapshot, PartialAppSettings, QuickAskRequest,
-    QuickAskResponse, ShelfItem, SkillExecuteResponse, SkillExportResult, SkillImportResult,
-    SkillManifest, SystemMetrics, TeleprompterAssistMode, TeleprompterAssistResponse,
-    TeleprompterScriptPayload,
+    MediaCommand, MediaControlAction, MediaSnapshot, MeetingAudioSource, MeetingNote,
+    MeetingRecorderState, MeetingSummarizeResponse, MemoItem, OfflineModelStatus,
+    PartialAppSettings, QuickAskRequest, QuickAskResponse, ShelfItem, SkillExecuteResponse,
+    SkillExportResult, SkillImportResult, SkillManifest, SttMode, SystemMetrics,
+    TeleprompterAssistMode, TeleprompterAssistResponse, TeleprompterScriptPayload,
+    UpdateDownloadProgress, UpdateInfo,
 };
 use crate::state::AppState;
 
@@ -80,9 +82,18 @@ pub fn get_display_metrics(
 #[tauri::command]
 pub async fn media_get_snapshot(state: State<'_, AppState>) -> Result<Option<MediaSnapshot>, String> {
     let platform = state.platform.clone();
-    tokio::task::spawn_blocking(move || platform.get_media_snapshot())
-        .await
-        .map_err(|e| format!("Failed to query media snapshot: {e}"))
+    let lyrics = state.lyrics.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut snap = platform.get_media_snapshot();
+        if let Some(ref mut s) = snap {
+            lyrics.enrich_snapshot(s);
+        } else {
+            lyrics.reset_clock();
+        }
+        snap
+    })
+    .await
+    .map_err(|e| format!("Failed to query media snapshot: {e}"))
 }
 
 #[tauri::command]
@@ -706,6 +717,7 @@ pub fn config_update(
         return Err(err);
     }
     settings.llm.has_api_key = state.storage.has_llm_api_key();
+    settings.stt.has_cloud_api_key = state.storage.has_stt_api_key();
     settings.mcp_port = state.mcp.current_port();
 
     if let Ok(win) = island_window(&app) {
@@ -733,6 +745,155 @@ pub fn config_update(
 #[tauri::command]
 pub fn config_set_api_key(api_key: String, state: State<'_, AppState>) -> Result<bool, String> {
     state.storage.set_llm_api_key(&api_key)
+}
+
+// ============================================================================
+// Quick Memo (M15)
+// ============================================================================
+
+#[tauri::command]
+pub fn memo_list(query: Option<String>, state: State<'_, AppState>) -> Result<Vec<MemoItem>, String> {
+    state.memo.list(query.as_deref())
+}
+
+#[tauri::command]
+pub fn memo_upsert(
+    id: Option<String>,
+    title: String,
+    content: String,
+    pinned: Option<bool>,
+    completed: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<MemoItem, String> {
+    state.memo.upsert(id, title, content, pinned, completed)
+}
+
+#[tauri::command]
+pub fn memo_toggle_pin(id: String, state: State<'_, AppState>) -> Result<MemoItem, String> {
+    state.memo.toggle_pin(&id)
+}
+
+#[tauri::command]
+pub fn memo_toggle_complete(id: String, state: State<'_, AppState>) -> Result<MemoItem, String> {
+    state.memo.toggle_complete(&id)
+}
+
+#[tauri::command]
+pub fn memo_delete(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.memo.delete(&id)
+}
+
+// ============================================================================
+// Meeting Notes & Dual-Engine STT (M16)
+// ============================================================================
+
+#[tauri::command]
+pub fn meeting_get_state(state: State<'_, AppState>) -> MeetingRecorderState {
+    state.meeting.get_state()
+}
+
+#[tauri::command]
+pub fn meeting_start_recording(
+    title: Option<String>,
+    audio_source: Option<MeetingAudioSource>,
+    stt_mode: Option<SttMode>,
+    state: State<'_, AppState>,
+) -> Result<MeetingRecorderState, String> {
+    state.meeting.start_recording(title, audio_source, stt_mode)
+}
+
+#[tauri::command]
+pub fn meeting_pause_recording(
+    paused: bool,
+    state: State<'_, AppState>,
+) -> Result<MeetingRecorderState, String> {
+    state.meeting.pause_recording(paused)
+}
+
+#[tauri::command]
+pub async fn meeting_stop_recording(state: State<'_, AppState>) -> Result<MeetingNote, String> {
+    let meeting = state.meeting.clone();
+    tokio::task::spawn_blocking(move || meeting.stop_recording())
+        .await
+        .map_err(|e| format!("Failed to stop meeting recording: {e}"))?
+}
+
+#[tauri::command]
+pub fn meeting_list_notes(
+    query: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<MeetingNote>, String> {
+    state.meeting.list_notes(query.as_deref(), limit)
+}
+
+#[tauri::command]
+pub fn meeting_get_note(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<MeetingNote>, String> {
+    state.meeting.get_note(&id)
+}
+
+#[tauri::command]
+pub fn meeting_delete_note(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.meeting.delete_note(&id)
+}
+
+#[tauri::command]
+pub async fn meeting_summarize_note(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<MeetingSummarizeResponse, String> {
+    state.meeting.summarize_note(&id)
+}
+
+#[tauri::command]
+pub fn meeting_export_to_shelf(id: String, state: State<'_, AppState>) -> Result<ShelfItem, String> {
+    state.meeting.export_to_shelf(&id)
+}
+
+#[tauri::command]
+pub fn stt_set_api_key(api_key: String, state: State<'_, AppState>) -> Result<bool, String> {
+    state.storage.set_stt_api_key(&api_key)
+}
+
+#[tauri::command]
+pub fn stt_get_offline_model_status(state: State<'_, AppState>) -> OfflineModelStatus {
+    state.meeting.get_offline_model_status()
+}
+
+#[tauri::command]
+pub fn stt_download_offline_model(
+    state: State<'_, AppState>,
+) -> Result<OfflineModelStatus, String> {
+    state.meeting.download_offline_model()
+}
+
+#[tauri::command]
+pub fn stt_delete_offline_model(
+    state: State<'_, AppState>,
+) -> Result<OfflineModelStatus, String> {
+    state.meeting.delete_offline_model()
+}
+
+// ============================================================================
+// GitHub Releases Auto-Updater (M17)
+// ============================================================================
+
+#[tauri::command]
+pub async fn updater_check(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    state.updater.check_for_updates().await
+}
+
+#[tauri::command]
+pub async fn updater_install(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    state.updater.install_update(app).await
+}
+
+#[tauri::command]
+pub fn updater_get_status(state: State<'_, AppState>) -> UpdateDownloadProgress {
+    state.updater.get_status()
 }
 
 // ============================================================================

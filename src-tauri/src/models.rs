@@ -835,6 +835,284 @@ pub struct DailyStatsSummary {
 }
 
 // ============================================================================
+// 6.4 Quick Memo & Meeting Notes / Dual-Engine STT (M15 / M16)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoItem {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    pub pinned: bool,
+    pub completed: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SttMode {
+    #[default]
+    Cloud,
+    Local,
+}
+
+impl SttMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Cloud => "cloud",
+            Self::Local => "local",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "local" => Self::Local,
+            _ => Self::Cloud,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingAudioSource {
+    #[default]
+    SystemAndMic,
+    MicOnly,
+}
+
+impl MeetingAudioSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::SystemAndMic => "system_and_mic",
+            Self::MicOnly => "mic_only",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "mic_only" => Self::MicOnly,
+            _ => Self::SystemAndMic,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SttSettings {
+    pub mode: SttMode,
+    pub audio_source: MeetingAudioSource,
+    pub cloud_base_url: String,
+    pub cloud_model: String,
+    pub language: String,
+    pub local_model_id: String,
+    #[serde(default)]
+    pub has_cloud_api_key: bool,
+}
+
+impl Default for SttSettings {
+    fn default() -> Self {
+        Self {
+            mode: SttMode::Cloud,
+            audio_source: MeetingAudioSource::SystemAndMic,
+            cloud_base_url: String::new(),
+            cloud_model: "whisper-1".to_string(),
+            language: "zh".to_string(),
+            local_model_id: "whisper-tiny".to_string(),
+            has_cloud_api_key: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PartialSttSettings {
+    pub mode: Option<SttMode>,
+    pub audio_source: Option<MeetingAudioSource>,
+    pub cloud_base_url: Option<String>,
+    pub cloud_model: Option<String>,
+    pub language: Option<String>,
+    pub local_model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfflineModelStatus {
+    pub model_id: String,
+    pub name: String,
+    pub size_mb: u64,
+    pub installed: bool,
+    pub downloading: bool,
+    pub progress: f64,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingNoteStatus {
+    Recording,
+    Transcribing,
+    Summarizing,
+    Completed,
+    Failed,
+}
+
+impl MeetingNoteStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Recording => "recording",
+            Self::Transcribing => "transcribing",
+            Self::Summarizing => "summarizing",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "recording" => Self::Recording,
+            "transcribing" => Self::Transcribing,
+            "summarizing" => Self::Summarizing,
+            "failed" => Self::Failed,
+            _ => Self::Completed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingNote {
+    pub id: String,
+    pub title: String,
+    pub audio_source: MeetingAudioSource,
+    pub stt_mode: SttMode,
+    pub duration_sec: u64,
+    pub transcript: String,
+    pub summary_markdown: String,
+    pub status: MeetingNoteStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingRecorderState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_note_id: Option<String>,
+    pub is_recording: bool,
+    pub is_paused: bool,
+    pub elapsed_sec: u64,
+    pub audio_level: f32,
+    pub audio_source: MeetingAudioSource,
+    pub stt_mode: SttMode,
+    pub live_transcript: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingTranscriptUpdatedPayload {
+    pub note_id: String,
+    pub transcript: String,
+    pub latest_chunk: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingSummaryProgress {
+    pub note_id: String,
+    pub status: SkillExecutionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_chunk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_markdown: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeetingSummarizeResponse {
+    pub note_id: String,
+}
+
+// ============================================================================
+// 6.5 Auto-Updater via GitHub Releases (M17)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateStatus {
+    Idle,
+    Checking,
+    Available,
+    UpToDate,
+    Downloading,
+    Verifying,
+    Installing,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_name: String,
+    pub release_notes: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    pub release_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadProgress {
+    pub status: UpdateStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest_version: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub progress: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Default for UpdateDownloadProgress {
+    fn default() -> Self {
+        Self {
+            status: UpdateStatus::Idle,
+            latest_version: None,
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            progress: 0.0,
+            message: None,
+            error: None,
+        }
+    }
+}
+
+// ============================================================================
 // 7. Application Settings (No Plaintext Secrets — API Keys Live in Keyring)
 // ============================================================================
 
@@ -980,6 +1258,8 @@ pub struct AppSettings {
     pub guard: GuardSettings,
     #[serde(default)]
     pub calendar: CalendarSettings,
+    #[serde(default)]
+    pub stt: SttSettings,
 }
 
 impl Default for AppSettings {
@@ -996,6 +1276,7 @@ impl Default for AppSettings {
             teleprompter: TeleprompterSettings::default(),
             guard: GuardSettings::default(),
             calendar: CalendarSettings::default(),
+            stt: SttSettings::default(),
         }
     }
 }
@@ -1043,6 +1324,7 @@ pub struct PartialAppSettings {
     pub teleprompter: Option<PartialTeleprompterSettings>,
     pub guard: Option<PartialGuardSettings>,
     pub calendar: Option<PartialCalendarSettings>,
+    pub stt: Option<PartialSttSettings>,
 }
 
 impl AppSettings {
@@ -1154,6 +1436,32 @@ impl AppSettings {
                 self.calendar.refresh_minutes = v.clamp(5, 120);
             }
         }
+        if let Some(stt) = patch.stt {
+            if let Some(v) = stt.mode {
+                self.stt.mode = v;
+            }
+            if let Some(v) = stt.audio_source {
+                self.stt.audio_source = v;
+            }
+            if let Some(v) = stt.cloud_base_url {
+                self.stt.cloud_base_url = v.trim().to_string();
+            }
+            if let Some(v) = stt.cloud_model {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    self.stt.cloud_model = trimmed.to_string();
+                }
+            }
+            if let Some(v) = stt.language {
+                self.stt.language = v.trim().to_string();
+            }
+            if let Some(v) = stt.local_model_id {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    self.stt.local_model_id = trimmed.to_string();
+                }
+            }
+        }
     }
 }
 
@@ -1229,6 +1537,25 @@ mod tests {
 
         let empty: CalendarSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, CalendarSettings::default());
+    }
+
+    #[test]
+    fn legacy_settings_without_stt_deserialize_to_defaults() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value
+            .as_object_mut()
+            .expect("settings object")
+            .remove("stt");
+
+        let parsed: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.stt, SttSettings::default());
+        assert_eq!(parsed.stt.mode, SttMode::Cloud);
+        assert_eq!(parsed.stt.audio_source, MeetingAudioSource::SystemAndMic);
+        assert!(parsed.stt.cloud_base_url.is_empty());
+        assert_eq!(parsed.stt.local_model_id, "whisper-tiny");
+
+        let empty: SttSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, SttSettings::default());
     }
 
     #[test]

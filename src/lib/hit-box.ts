@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, type RefObject } from 'react';
 import { COMMANDS, type HitRect } from '@contracts/ipc';
 import { invokeCommand } from './tauri-bridge';
 
-const CANVAS_WIDTH = 760;
-const CANVAS_HEIGHT = 380;
+const CANVAS_WIDTH = 820;
+const CANVAS_HEIGHT = 640;
 const HIT_PADDING_PX = 6;
 const THROTTLE_MS = 30;
 

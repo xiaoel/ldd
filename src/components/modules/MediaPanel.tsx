@@ -1,9 +1,11 @@
 import { useRef, type MouseEvent } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Activity,
   CloudRain,
   Coffee,
   Disc3,
+  Music2,
   Pause,
   Play,
   Radio,
@@ -231,6 +233,27 @@ export function MediaPanel() {
           </button>
         </div>
       </div>
+
+      {/* Synchronized Current Lyric Highlight Line (NetEase / Web / SMTC) */}
+      {media.lyricLine && media.lyricLine.trim().length > 0 && (
+        <div className="relative mt-1.5 flex h-[24px] items-center gap-1.5 overflow-hidden rounded-lg bg-white/[0.04] px-2.5 ring-1 ring-white/[0.06]">
+          <Music2 className="h-3 w-3 shrink-0 opacity-80" style={{ color: accent }} />
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.p
+                key={media.lyricLine}
+                initial={{ opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.2, ease: 'easeOut' }}
+                className="truncate text-[11px] font-medium tracking-[0.01em] text-zinc-100/95"
+              >
+                {media.lyricLine}
+              </motion.p>
+            </AnimatePresence>
+          </div>
+        </div>
+      )}
 
       {/* Scrubbable Progress Bar */}
       <div className="relative mt-1.5 flex items-center gap-2">

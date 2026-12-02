@@ -27,8 +27,18 @@ import { useClipboardStore } from './clipboard-store';
 import { useQuickAskStore } from './quick-ask-store';
 import { useGuardStore } from './guard-store';
 import { startCalendarTicker, useCalendarStore } from './calendar-store';
+import { useMemoStore } from './memo-store';
+import { useMeetingStore } from './meeting-store';
+import { useUpdaterStore } from './updater-store';
 
-export type ExpandedTab = 'media' | 'shelf' | 'clipboard' | 'inbox' | 'agent';
+export type ExpandedTab =
+  | 'media'
+  | 'shelf'
+  | 'clipboard'
+  | 'memo'
+  | 'meeting'
+  | 'inbox'
+  | 'agent';
 export type ModalKind = 'approval' | 'teleprompter' | 'guard_alert' | 'quick_ask' | null;
 
 const NOTIFY_AUTO_DISMISS_MS = 3000;
@@ -80,7 +90,7 @@ export const useIslandStore = create<IslandStoreState>((set, get) => ({
   activeTab: 'media',
 
   isDragAwake: false,
-  dragCursorX: 380,
+  dragCursorX: 410,
   selectedDragSkillId: null,
 
   notification: null,
@@ -108,6 +118,12 @@ export const useIslandStore = create<IslandStoreState>((set, get) => ({
       const targetTab = tab ?? get().activeTab;
       if (targetTab === 'shelf') void useShelfStore.getState().loadItems();
       if (targetTab === 'clipboard') void useClipboardStore.getState().loadItems();
+      if (targetTab === 'memo') void useMemoStore.getState().loadMemos();
+      if (targetTab === 'meeting') {
+        void useMeetingStore.getState().loadRecorderState();
+        void useMeetingStore.getState().loadNotes();
+        void useMeetingStore.getState().loadOfflineModelStatus();
+      }
       if (targetTab === 'inbox') void useGuardStore.getState().loadMessages();
     }
   },
@@ -127,6 +143,12 @@ export const useIslandStore = create<IslandStoreState>((set, get) => ({
       void useShelfStore.getState().loadItems();
     } else if (tab === 'clipboard') {
       void useClipboardStore.getState().loadItems();
+    } else if (tab === 'memo') {
+      void useMemoStore.getState().loadMemos();
+    } else if (tab === 'meeting') {
+      void useMeetingStore.getState().loadRecorderState();
+      void useMeetingStore.getState().loadNotes();
+      void useMeetingStore.getState().loadOfflineModelStatus();
     } else if (tab === 'inbox') {
       void useGuardStore.getState().loadMessages();
     }
@@ -349,6 +371,11 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
     useClipboardStore.getState().loadItems(),
     useGuardStore.getState().loadMessages(),
     useCalendarStore.getState().loadNext(),
+    useMemoStore.getState().loadMemos(),
+    useMeetingStore.getState().loadRecorderState(),
+    useMeetingStore.getState().loadNotes(),
+    useMeetingStore.getState().loadOfflineModelStatus(),
+    useUpdaterStore.getState().loadStatus(),
   ]);
 
   const unlisteners = await Promise.all([
@@ -436,6 +463,21 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
     listenEvent(EVENTS.CALENDAR_UPDATED, (event) => {
       useCalendarStore.getState().handleUpdated(event);
     }),
+    listenEvent(EVENTS.MEETING_STATE_UPDATED, (state) => {
+      useMeetingStore.getState().handleStateUpdated(state);
+    }),
+    listenEvent(EVENTS.MEETING_TRANSCRIPT_UPDATED, (payload) => {
+      useMeetingStore.getState().handleTranscriptUpdated(payload);
+    }),
+    listenEvent(EVENTS.MEETING_SUMMARY_PROGRESS, (progress) => {
+      useMeetingStore.getState().handleSummaryProgress(progress);
+    }),
+    listenEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, (status) => {
+      useMeetingStore.getState().handleModelDownloadProgress(status);
+    }),
+    listenEvent(EVENTS.UPDATER_PROGRESS, (progress) => {
+      useUpdaterStore.getState().handleProgress(progress);
+    }),
     listenSettingsUpdated((settings) => {
       const prevExcluded =
         useSettingsStore.getState().settings.teleprompter.excludeFromCapture;
@@ -462,9 +504,15 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
     useMediaStore.getState().tickPlayback();
   }, 1000);
   const stopCalendarTicker = startCalendarTicker();
+  const silentUpdateTimer = window.setTimeout(() => {
+    if (!useUpdaterStore.getState().silentChecked) {
+      void useUpdaterStore.getState().checkForUpdates({ silent: true });
+    }
+  }, 4500);
 
   return () => {
     window.clearInterval(mediaTicker);
+    window.clearTimeout(silentUpdateTimer);
     stopCalendarTicker();
     if (notifyTimer !== null) {
       window.clearTimeout(notifyTimer);

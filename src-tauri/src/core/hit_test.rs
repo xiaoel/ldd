@@ -6,12 +6,12 @@ use tracing::{debug, trace};
 
 use crate::events::EventBus;
 use crate::models::{DragWakePayload, DropZone, HitRect};
-use crate::platform::{PlatformAdapter, ISLAND_CANVAS_WIDTH};
+use crate::platform::{PlatformAdapter, ISLAND_CANVAS_HEIGHT, ISLAND_CANVAS_WIDTH};
 
 /// Default compact pill hit-box so the island is immediately interactive before the
 /// frontend reports its first measured DOM rects.
 pub const DEFAULT_COMPACT_HIT_RECT: HitRect = HitRect {
-    x: 269.0,
+    x: (ISLAND_CANVAS_WIDTH - 222.0) / 2.0,
     y: 0.0,
     width: 222.0,
     height: 46.0,
@@ -28,12 +28,12 @@ const DROP_GRACE_DURATION: Duration = Duration::from_millis(200);
 /// Consecutive miss frames required before flipping pass-through from false -> true.
 const MISS_DEBOUNCE_FRAMES: u8 = 2;
 
-/// Extended keep-alive zone while DRAG_MORPH is active (centered on 760x380 canvas).
+/// Extended keep-alive zone while DRAG_MORPH is active (centered on 820x640 canvas).
 const DRAG_KEEP_RECT: HitRect = HitRect {
     x: 60.0,
     y: 0.0,
-    width: 640.0,
-    height: 280.0,
+    width: ISLAND_CANVAS_WIDTH - 120.0,
+    height: 320.0,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -306,7 +306,7 @@ impl HitTestController {
                         let local_x = logical_x - cached_origin.0;
                         let local_y = logical_y - cached_origin.1;
 
-                        near_top_band = (-24.0..=420.0).contains(&local_y);
+                        near_top_band = (-24.0..=(ISLAND_CANVAS_HEIGHT + 40.0)).contains(&local_y);
                         let left_down = platform.is_left_mouse_button_down();
 
                         let current_rects = rects
@@ -428,7 +428,7 @@ mod tests {
         let mut tracker = DragTrackerState::default();
         let t0 = Instant::now();
 
-        let e1 = tracker.evaluate_at(&rects, 380.0, 20.0, true, t0);
+        let e1 = tracker.evaluate_at(&rects, ISLAND_CANVAS_WIDTH / 2.0, 20.0, true, t0);
         assert!(!e1.ignore_cursor);
         assert!(!e1.drag_wake_active);
         assert!(!e1.drag_wake_changed);
@@ -451,9 +451,10 @@ mod tests {
 
     #[test]
     fn drop_zone_splits_canvas_left_shelf_right_magic() {
+        let half = ISLAND_CANVAS_WIDTH / 2.0;
         assert_eq!(classify_drop_zone(180.0), DropZone::Shelf);
-        assert_eq!(classify_drop_zone(379.9), DropZone::Shelf);
-        assert_eq!(classify_drop_zone(380.0), DropZone::Magic);
+        assert_eq!(classify_drop_zone(half - 0.1), DropZone::Shelf);
+        assert_eq!(classify_drop_zone(half), DropZone::Magic);
         assert_eq!(classify_drop_zone(600.0), DropZone::Magic);
     }
 }

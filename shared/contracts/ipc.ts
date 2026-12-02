@@ -425,6 +425,133 @@ export interface DailyStatsSummary {
 }
 
 // ============================================================================
+// 6.4 Quick Memo & Meeting Notes / Dual-Engine STT (M15 / M16)
+// ============================================================================
+
+export interface MemoItem {
+  id: string;
+  title: string;
+  content: string;
+  pinned: boolean;
+  completed: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type SttMode = 'cloud' | 'local';
+export type MeetingAudioSource = 'system_and_mic' | 'mic_only';
+
+export interface SttSettings {
+  mode: SttMode;
+  audioSource: MeetingAudioSource;
+  cloudBaseUrl: string;
+  cloudModel: string;
+  language: string;
+  localModelId: string;
+  hasCloudApiKey: boolean;
+}
+
+export type PartialSttSettings = Partial<Omit<SttSettings, 'hasCloudApiKey'>>;
+
+export interface OfflineModelStatus {
+  modelId: string;
+  name: string;
+  sizeMb: number;
+  installed: boolean;
+  downloading: boolean;
+  progress: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  error?: string;
+  path?: string;
+}
+
+export type MeetingNoteStatus =
+  | 'recording'
+  | 'transcribing'
+  | 'summarizing'
+  | 'completed'
+  | 'failed';
+
+export interface MeetingNote {
+  id: string;
+  title: string;
+  audioSource: MeetingAudioSource;
+  sttMode: SttMode;
+  durationSec: number;
+  transcript: string;
+  summaryMarkdown: string;
+  status: MeetingNoteStatus;
+  error?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MeetingRecorderState {
+  activeNoteId?: string;
+  isRecording: boolean;
+  isPaused: boolean;
+  elapsedSec: number;
+  audioLevel: number;
+  audioSource: MeetingAudioSource;
+  sttMode: SttMode;
+  liveTranscript: string;
+  statusText?: string;
+}
+
+export interface MeetingTranscriptUpdatedPayload {
+  noteId: string;
+  transcript: string;
+  latestChunk: string;
+}
+
+export interface MeetingSummaryProgress {
+  noteId: string;
+  status: SkillExecutionStatus;
+  streamChunk?: string;
+  summaryMarkdown?: string;
+  error?: string;
+}
+
+// ============================================================================
+// 6.5 Auto-Updater via GitHub Releases (M17)
+// ============================================================================
+
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up_to_date'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'error';
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName: string;
+  releaseNotes: string;
+  publishedAt?: string;
+  releaseUrl: string;
+  assetName?: string;
+  assetSizeBytes?: number;
+  downloadUrl?: string;
+  sha256?: string;
+}
+
+export interface UpdateDownloadProgress {
+  status: UpdateStatus;
+  latestVersion?: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  progress: number;
+  message?: string;
+  error?: string;
+}
+
+// ============================================================================
 // 7. Application Settings (No Plaintext Secrets — Keys Live in OS Keyring)
 // ============================================================================
 
@@ -501,6 +628,8 @@ export interface AppSettings {
   calendar: CalendarSettings;
   /** AI Notification Guard settings (M13) */
   guard?: GuardSettings;
+  /** Speech-to-Text settings for Meeting Notes (M16) */
+  stt?: SttSettings;
 }
 
 export type PartialAppSettings = {
@@ -515,6 +644,7 @@ export type PartialAppSettings = {
   teleprompter?: Partial<TeleprompterSettings>;
   calendar?: PartialCalendarSettings;
   guard?: GuardSettings;
+  stt?: PartialSttSettings;
 };
 
 // ============================================================================
@@ -601,6 +731,33 @@ export const COMMANDS = {
   QUICK_ASK_EXECUTE: 'quick_ask_execute',
   QUICK_ASK_PASTE_BACK: 'quick_ask_paste_back',
 
+  // Quick Memo (M15)
+  MEMO_LIST: 'memo_list',
+  MEMO_UPSERT: 'memo_upsert',
+  MEMO_TOGGLE_PIN: 'memo_toggle_pin',
+  MEMO_TOGGLE_COMPLETE: 'memo_toggle_complete',
+  MEMO_DELETE: 'memo_delete',
+
+  // Meeting Notes & Dual-Engine STT (M16)
+  MEETING_GET_STATE: 'meeting_get_state',
+  MEETING_START_RECORDING: 'meeting_start_recording',
+  MEETING_PAUSE_RECORDING: 'meeting_pause_recording',
+  MEETING_STOP_RECORDING: 'meeting_stop_recording',
+  MEETING_LIST_NOTES: 'meeting_list_notes',
+  MEETING_GET_NOTE: 'meeting_get_note',
+  MEETING_DELETE_NOTE: 'meeting_delete_note',
+  MEETING_SUMMARIZE_NOTE: 'meeting_summarize_note',
+  MEETING_EXPORT_TO_SHELF: 'meeting_export_to_shelf',
+  STT_SET_API_KEY: 'stt_set_api_key',
+  STT_GET_OFFLINE_MODEL_STATUS: 'stt_get_offline_model_status',
+  STT_DOWNLOAD_OFFLINE_MODEL: 'stt_download_offline_model',
+  STT_DELETE_OFFLINE_MODEL: 'stt_delete_offline_model',
+
+  // Auto-Updater (M17)
+  UPDATER_CHECK: 'updater_check',
+  UPDATER_INSTALL: 'updater_install',
+  UPDATER_GET_STATUS: 'updater_get_status',
+
   // Config & Keyring
   CONFIG_GET: 'config_get',
   CONFIG_UPDATE: 'config_update',
@@ -634,6 +791,11 @@ export const EVENTS = {
   GUARD_SUMMARY_PROGRESS: 'guard://summary-progress',
   SKILLS_UPDATED: 'skills://updated',
   CALENDAR_UPDATED: 'calendar://updated',
+  MEETING_STATE_UPDATED: 'meeting://state-updated',
+  MEETING_TRANSCRIPT_UPDATED: 'meeting://transcript-updated',
+  MEETING_SUMMARY_PROGRESS: 'meeting://summary-progress',
+  MEETING_MODEL_DOWNLOAD_PROGRESS: 'meeting://model-download-progress',
+  UPDATER_PROGRESS: 'updater://progress',
 } as const;
 
 export type EventName = (typeof EVENTS)[keyof typeof EVENTS];
@@ -847,6 +1009,100 @@ export interface CommandContractMap {
     args: { text: string; expectedWindowId?: number };
     result: void;
   };
+  [COMMANDS.MEMO_LIST]: {
+    args: { query?: string };
+    result: MemoItem[];
+  };
+  [COMMANDS.MEMO_UPSERT]: {
+    args: {
+      id?: string;
+      title: string;
+      content: string;
+      pinned?: boolean;
+      completed?: boolean;
+    };
+    result: MemoItem;
+  };
+  [COMMANDS.MEMO_TOGGLE_PIN]: {
+    args: { id: string };
+    result: MemoItem;
+  };
+  [COMMANDS.MEMO_TOGGLE_COMPLETE]: {
+    args: { id: string };
+    result: MemoItem;
+  };
+  [COMMANDS.MEMO_DELETE]: {
+    args: { id: string };
+    result: void;
+  };
+  [COMMANDS.MEETING_GET_STATE]: {
+    args: Record<string, never>;
+    result: MeetingRecorderState;
+  };
+  [COMMANDS.MEETING_START_RECORDING]: {
+    args: {
+      title?: string;
+      audioSource?: MeetingAudioSource;
+      sttMode?: SttMode;
+    };
+    result: MeetingRecorderState;
+  };
+  [COMMANDS.MEETING_PAUSE_RECORDING]: {
+    args: { paused: boolean };
+    result: MeetingRecorderState;
+  };
+  [COMMANDS.MEETING_STOP_RECORDING]: {
+    args: Record<string, never>;
+    result: MeetingNote;
+  };
+  [COMMANDS.MEETING_LIST_NOTES]: {
+    args: { query?: string; limit?: number };
+    result: MeetingNote[];
+  };
+  [COMMANDS.MEETING_GET_NOTE]: {
+    args: { id: string };
+    result: MeetingNote | null;
+  };
+  [COMMANDS.MEETING_DELETE_NOTE]: {
+    args: { id: string };
+    result: void;
+  };
+  [COMMANDS.MEETING_SUMMARIZE_NOTE]: {
+    args: { id: string };
+    result: { noteId: string };
+  };
+  [COMMANDS.MEETING_EXPORT_TO_SHELF]: {
+    args: { id: string };
+    result: ShelfItem;
+  };
+  [COMMANDS.STT_SET_API_KEY]: {
+    args: { apiKey: string };
+    result: boolean;
+  };
+  [COMMANDS.STT_GET_OFFLINE_MODEL_STATUS]: {
+    args: Record<string, never>;
+    result: OfflineModelStatus;
+  };
+  [COMMANDS.STT_DOWNLOAD_OFFLINE_MODEL]: {
+    args: Record<string, never>;
+    result: OfflineModelStatus;
+  };
+  [COMMANDS.STT_DELETE_OFFLINE_MODEL]: {
+    args: Record<string, never>;
+    result: OfflineModelStatus;
+  };
+  [COMMANDS.UPDATER_CHECK]: {
+    args: Record<string, never>;
+    result: UpdateInfo;
+  };
+  [COMMANDS.UPDATER_INSTALL]: {
+    args: Record<string, never>;
+    result: void;
+  };
+  [COMMANDS.UPDATER_GET_STATUS]: {
+    args: Record<string, never>;
+    result: UpdateDownloadProgress;
+  };
   [COMMANDS.CONFIG_GET]: {
     args: Record<string, never>;
     result: AppSettings;
@@ -886,4 +1142,9 @@ export interface EventPayloadMap {
   [EVENTS.GUARD_SUMMARY_PROGRESS]: GuardSummaryProgress;
   [EVENTS.SKILLS_UPDATED]: SkillManifest[];
   [EVENTS.CALENDAR_UPDATED]: CalendarEvent | null;
+  [EVENTS.MEETING_STATE_UPDATED]: MeetingRecorderState;
+  [EVENTS.MEETING_TRANSCRIPT_UPDATED]: MeetingTranscriptUpdatedPayload;
+  [EVENTS.MEETING_SUMMARY_PROGRESS]: MeetingSummaryProgress;
+  [EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS]: OfflineModelStatus;
+  [EVENTS.UPDATER_PROGRESS]: UpdateDownloadProgress;
 }

@@ -1572,7 +1572,19 @@ fn query_smtc_snapshot() -> Option<MediaSnapshot> {
                 .EndTime()
                 .map(|t| (t.Duration as f64) / 10_000_000.0)
                 .unwrap_or(0.0);
-            (pos.max(0.0), end.max(0.0))
+            let last_updated = tl
+                .LastUpdatedTime()
+                .map(|dt| dt.UniversalTime)
+                .unwrap_or(0);
+            let now_universal = current_winrt_universal_time();
+            let extrapolated = extrapolate_smtc_position(
+                pos,
+                end,
+                is_playing,
+                last_updated,
+                now_universal,
+            );
+            (extrapolated, end.max(0.0))
         }
         Err(_) => (0.0, 0.0),
     };
@@ -1601,6 +1613,51 @@ fn query_smtc_snapshot() -> Option<MediaSnapshot> {
         duration_sec,
         lyric_line: None,
     })
+}
+
+fn current_winrt_universal_time() -> i64 {
+    // WinRT DateTime.UniversalTime counts 100-ns intervals since 1601-01-01T00:00:00Z.
+    // Offset between 1601-01-01 and Unix epoch 1970-01-01 is 11,644,473,600 seconds.
+    const WINDOWS_EPOCH_OFFSET_100NS: i64 = 116_444_736_000_000_000;
+    let unix_micros = chrono::Utc::now().timestamp_micros();
+    unix_micros
+        .saturating_mul(10)
+        .saturating_add(WINDOWS_EPOCH_OFFSET_100NS)
+}
+
+fn extrapolate_smtc_position(
+    pos_sec: f64,
+    end_sec: f64,
+    is_playing: bool,
+    last_updated_universal_time: i64,
+    now_universal_time: i64,
+) -> f64 {
+    let base_pos = if pos_sec.is_finite() {
+        pos_sec.max(0.0)
+    } else {
+        0.0
+    };
+    let valid_end = if end_sec.is_finite() && end_sec > 0.0 {
+        Some(end_sec)
+    } else {
+        None
+    };
+
+    let mut result = base_pos;
+    if is_playing && last_updated_universal_time > 0 && now_universal_time > last_updated_universal_time
+    {
+        let delta_sec =
+            ((now_universal_time - last_updated_universal_time) as f64) / 10_000_000.0;
+        // Guard against stale or skewed timestamps (> 1 hour)
+        if delta_sec > 0.0 && delta_sec < 3600.0 {
+            result = base_pos + delta_sec;
+        }
+    }
+
+    if let Some(end) = valid_end {
+        result = result.clamp(0.0, end);
+    }
+    result.max(0.0)
 }
 
 fn clean_aumid(raw: &str) -> String {
@@ -1991,5 +2048,27 @@ mod tests {
         assert!(!rect_is_fullscreen((10, 10, 100, 100), monitor));
         // Degenerate monitor rect.
         assert!(!rect_is_fullscreen((0, 0, 0, 0), (0, 0, 0, 0)));
+    }
+
+    #[test]
+    fn extrapolates_smtc_position_when_playing_and_clamps_to_duration() {
+        let t0 = 133_000_000_000_000_000_i64;
+        let t_plus_2_5s = t0 + 25_000_000;
+
+        // Playing: adds 2.5s elapsed since LastUpdatedTime
+        let pos = extrapolate_smtc_position(10.0, 200.0, true, t0, t_plus_2_5s);
+        assert!((pos - 12.5).abs() < 1e-6);
+
+        // Clamped to duration when extrapolated past end
+        let clamped = extrapolate_smtc_position(199.0, 200.0, true, t0, t_plus_2_5s);
+        assert!((clamped - 200.0).abs() < 1e-6);
+
+        // Paused: does not extrapolate
+        let paused = extrapolate_smtc_position(10.0, 200.0, false, t0, t_plus_2_5s);
+        assert!((paused - 10.0).abs() < 1e-6);
+
+        // Missing LastUpdatedTime (0): returns base position
+        let no_ts = extrapolate_smtc_position(10.0, 200.0, true, 0, t_plus_2_5s);
+        assert!((no_ts - 10.0).abs() < 1e-6);
     }
 }

@@ -7,11 +7,13 @@ use tracing::warn;
 
 use crate::models::{
     AppSettings, ClipboardItem, ClipboardItemKind, DailyStatsSummary, GuardMessage,
-    GuardMessagePriority, ShelfItem, ShelfItemKind, SkillManifest, TeleprompterScriptPayload,
+    GuardMessagePriority, MeetingAudioSource, MeetingNote, MeetingNoteStatus, MemoItem, ShelfItem,
+    ShelfItemKind, SkillManifest, SttMode, TeleprompterScriptPayload,
 };
 
 pub const KEYRING_SERVICE: &str = "ai.island.desktop";
 pub const KEYRING_LLM_API_KEY_ACCOUNT: &str = "llm_api_key";
+pub const KEYRING_STT_API_KEY_ACCOUNT: &str = "stt_api_key";
 
 const DEFAULT_TELEPROMPTER_SCRIPT: &str = "\
 大家好，今天我来用 2 分钟向大家演示一下我们的核心进展。
@@ -46,6 +48,7 @@ pub struct Storage {
     conn: Arc<Mutex<Connection>>,
     data_dir: PathBuf,
     has_api_key_cache: Arc<AtomicBool>,
+    has_stt_api_key_cache: Arc<AtomicBool>,
 }
 
 impl Storage {
@@ -59,12 +62,17 @@ impl Storage {
             conn: Arc::new(Mutex::new(conn)),
             data_dir,
             has_api_key_cache: Arc::new(AtomicBool::new(false)),
+            has_stt_api_key_cache: Arc::new(AtomicBool::new(false)),
         };
         storage.init_schema()?;
         let initial_has_key = matches!(storage.get_llm_api_key(), Ok(Some(_)));
         storage
             .has_api_key_cache
             .store(initial_has_key, Ordering::Relaxed);
+        let initial_has_stt_key = matches!(storage.get_stt_api_key(), Ok(Some(_)));
+        storage
+            .has_stt_api_key_cache
+            .store(initial_has_stt_key, Ordering::Relaxed);
         Ok(storage)
     }
 
@@ -78,6 +86,7 @@ impl Storage {
             conn: Arc::new(Mutex::new(conn)),
             data_dir,
             has_api_key_cache: Arc::new(AtomicBool::new(false)),
+            has_stt_api_key_cache: Arc::new(AtomicBool::new(false)),
         };
         storage.init_schema()?;
         Ok(storage)
@@ -89,6 +98,12 @@ impl Storage {
 
     pub fn shelf_cache_dir(&self) -> PathBuf {
         let dir = self.data_dir.join("shelf_cache");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    pub fn models_dir(&self) -> PathBuf {
+        let dir = self.data_dir.join("models");
         let _ = std::fs::create_dir_all(&dir);
         dir
     }
@@ -183,6 +198,43 @@ impl Storage {
 
             CREATE INDEX IF NOT EXISTS idx_skill_run_created_at
                 ON skill_run_logs (created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS lyrics_cache (
+                track_key TEXT PRIMARY KEY,
+                lrc_text TEXT NOT NULL,
+                source TEXT NOT NULL,
+                fetched_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS memos (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_memos_sort
+                ON memos (pinned DESC, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS meeting_notes (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                audio_source TEXT NOT NULL,
+                stt_mode TEXT NOT NULL,
+                duration_sec INTEGER NOT NULL DEFAULT 0,
+                transcript TEXT NOT NULL DEFAULT '',
+                summary_markdown TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                error TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_meeting_notes_created_at
+                ON meeting_notes (created_at DESC);
             ",
         )
         .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
@@ -198,6 +250,7 @@ impl Storage {
             .load_settings_raw()
             .unwrap_or_default();
         settings.llm.has_api_key = self.has_llm_api_key();
+        settings.stt.has_cloud_api_key = self.has_stt_api_key();
         settings
     }
 
@@ -227,6 +280,7 @@ impl Storage {
         // Never persist runtime keyring flag or any secret into SQLite.
         let mut sanitized = settings.clone();
         sanitized.llm.has_api_key = false;
+        sanitized.stt.has_cloud_api_key = false;
 
         let json = serde_json::to_string(&sanitized)
             .map_err(|e| format!("Failed to serialize settings: {e}"))?;
@@ -291,6 +345,51 @@ impl Storage {
 
     pub fn has_llm_api_key(&self) -> bool {
         self.has_api_key_cache.load(Ordering::Relaxed)
+    }
+
+    pub fn set_stt_api_key(&self, api_key: &str) -> Result<bool, String> {
+        let trimmed = api_key.trim();
+        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_STT_API_KEY_ACCOUNT)
+            .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+
+        if trimmed.is_empty() {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {
+                    self.has_stt_api_key_cache.store(false, Ordering::Relaxed);
+                    Ok(false)
+                }
+                Err(e) => Err(format!("Failed to clear STT API key from OS keyring: {e}")),
+            }
+        } else {
+            entry
+                .set_password(trimmed)
+                .map_err(|e| format!("Failed to store STT API key in OS keyring: {e}"))?;
+            self.has_stt_api_key_cache.store(true, Ordering::Relaxed);
+            Ok(true)
+        }
+    }
+
+    pub fn get_stt_api_key(&self) -> Result<Option<String>, String> {
+        let entry = match keyring::Entry::new(KEYRING_SERVICE, KEYRING_STT_API_KEY_ACCOUNT) {
+            Ok(e) => e,
+            Err(e) => {
+                warn!(error = %e, "OS keyring unavailable when reading STT API key");
+                return Err(format!("OS keyring unavailable: {e}"));
+            }
+        };
+
+        match entry.get_password() {
+            Ok(secret) if !secret.trim().is_empty() => Ok(Some(secret)),
+            Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => {
+                warn!(error = %e, "Failed to read STT API key from OS keyring");
+                Err(format!("Failed to read STT API key from OS keyring: {e}"))
+            }
+        }
+    }
+
+    pub fn has_stt_api_key(&self) -> bool {
+        self.has_stt_api_key_cache.load(Ordering::Relaxed)
     }
 
     // ------------------------------------------------------------------------
@@ -1023,5 +1122,360 @@ impl Storage {
             shelf_item_count: count_total("SELECT COUNT(*) FROM shelf_items")?,
             clipboard_item_count: count_total("SELECT COUNT(*) FROM clipboard_history")?,
         })
+    }
+
+    // ------------------------------------------------------------------------
+    // Lyrics Cache Persistence
+    // ------------------------------------------------------------------------
+
+    pub fn get_cached_lyrics(&self, track_key: &str) -> Result<Option<(String, String, i64)>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT lrc_text, source, fetched_at FROM lyrics_cache WHERE track_key = ?1",
+            params![track_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| format!("Failed to query lyrics cache: {e}"))
+    }
+
+    pub fn upsert_cached_lyrics(
+        &self,
+        track_key: &str,
+        lrc_text: &str,
+        source: &str,
+        fetched_at: i64,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO lyrics_cache (track_key, lrc_text, source, fetched_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(track_key) DO UPDATE SET
+               lrc_text = excluded.lrc_text,
+               source = excluded.source,
+               fetched_at = excluded.fetched_at",
+            params![track_key, lrc_text, source, fetched_at],
+        )
+        .map_err(|e| format!("Failed to save lyrics cache: {e}"))?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // Quick Memo Persistence (M15)
+    // ------------------------------------------------------------------------
+
+    fn map_memo_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoItem> {
+        let pinned_int: i64 = row.get(3)?;
+        let completed_int: i64 = row.get(4)?;
+        Ok(MemoItem {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            content: row.get(2)?,
+            pinned: pinned_int != 0,
+            completed: completed_int != 0,
+            created_at: row.get(5)?,
+            updated_at: row.get(6)?,
+        })
+    }
+
+    pub fn list_memos(&self, query: Option<&str>) -> Result<Vec<MemoItem>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut items = Vec::new();
+        if let Some(q) = trimmed {
+            let escaped = q
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, content, pinned, completed, created_at, updated_at
+                     FROM memos
+                     WHERE title LIKE ?1 ESCAPE '\\' OR content LIKE ?1 ESCAPE '\\'
+                     ORDER BY pinned DESC, updated_at DESC",
+                )
+                .map_err(|e| format!("Failed to prepare memo search: {e}"))?;
+            let rows = stmt
+                .query_map(params![pattern], Self::map_memo_row)
+                .map_err(|e| format!("Failed to search memos: {e}"))?;
+            for row in rows {
+                items.push(row.map_err(|e| format!("Failed to map memo row: {e}"))?);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, content, pinned, completed, created_at, updated_at
+                     FROM memos
+                     ORDER BY pinned DESC, updated_at DESC",
+                )
+                .map_err(|e| format!("Failed to prepare memo list: {e}"))?;
+            let rows = stmt
+                .query_map([], Self::map_memo_row)
+                .map_err(|e| format!("Failed to list memos: {e}"))?;
+            for row in rows {
+                items.push(row.map_err(|e| format!("Failed to map memo row: {e}"))?);
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn get_memo_by_id(&self, id: &str) -> Result<Option<MemoItem>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT id, title, content, pinned, completed, created_at, updated_at
+             FROM memos
+             WHERE id = ?1",
+            params![id],
+            Self::map_memo_row,
+        )
+        .optional()
+        .map_err(|e| format!("Failed to lookup memo: {e}"))
+    }
+
+    pub fn upsert_memo(&self, memo: &MemoItem) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO memos (id, title, content, pinned, completed, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               content = excluded.content,
+               pinned = excluded.pinned,
+               completed = excluded.completed,
+               updated_at = excluded.updated_at",
+            params![
+                memo.id,
+                memo.title,
+                memo.content,
+                if memo.pinned { 1i64 } else { 0i64 },
+                if memo.completed { 1i64 } else { 0i64 },
+                memo.created_at,
+                memo.updated_at,
+            ],
+        )
+        .map_err(|e| format!("Failed to save memo: {e}"))?;
+        Ok(())
+    }
+
+    pub fn toggle_memo_pin(&self, id: &str) -> Result<MemoItem, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let now = crate::models::now_millis();
+        let changed = conn
+            .execute(
+                "UPDATE memos
+                 SET pinned = CASE WHEN pinned = 0 THEN 1 ELSE 0 END,
+                     updated_at = ?2
+                 WHERE id = ?1",
+                params![id, now],
+            )
+            .map_err(|e| format!("Failed to toggle memo pin: {e}"))?;
+        if changed == 0 {
+            return Err(format!("Memo '{id}' not found"));
+        }
+        conn.query_row(
+            "SELECT id, title, content, pinned, completed, created_at, updated_at
+             FROM memos
+             WHERE id = ?1",
+            params![id],
+            Self::map_memo_row,
+        )
+        .map_err(|e| format!("Failed to reload memo after pin toggle: {e}"))
+    }
+
+    pub fn toggle_memo_complete(&self, id: &str) -> Result<MemoItem, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let now = crate::models::now_millis();
+        let changed = conn
+            .execute(
+                "UPDATE memos
+                 SET completed = CASE WHEN completed = 0 THEN 1 ELSE 0 END,
+                     updated_at = ?2
+                 WHERE id = ?1",
+                params![id, now],
+            )
+            .map_err(|e| format!("Failed to toggle memo complete: {e}"))?;
+        if changed == 0 {
+            return Err(format!("Memo '{id}' not found"));
+        }
+        conn.query_row(
+            "SELECT id, title, content, pinned, completed, created_at, updated_at
+             FROM memos
+             WHERE id = ?1",
+            params![id],
+            Self::map_memo_row,
+        )
+        .map_err(|e| format!("Failed to reload memo after complete toggle: {e}"))
+    }
+
+    pub fn delete_memo(&self, id: &str) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute("DELETE FROM memos WHERE id = ?1", params![id])
+            .map_err(|e| format!("Failed to delete memo: {e}"))?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // Meeting Notes Persistence (M16)
+    // ------------------------------------------------------------------------
+
+    fn map_meeting_note_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingNote> {
+        let audio_src_str: String = row.get(2)?;
+        let stt_mode_str: String = row.get(3)?;
+        let status_str: String = row.get(7)?;
+        Ok(MeetingNote {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            audio_source: MeetingAudioSource::from_db_str(&audio_src_str),
+            stt_mode: SttMode::from_db_str(&stt_mode_str),
+            duration_sec: row.get::<_, i64>(4)?.max(0) as u64,
+            transcript: row.get(5)?,
+            summary_markdown: row.get(6)?,
+            status: MeetingNoteStatus::from_db_str(&status_str),
+            error: row.get(8)?,
+            created_at: row.get(9)?,
+            updated_at: row.get(10)?,
+        })
+    }
+
+    pub fn upsert_meeting_note(&self, note: &MeetingNote) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO meeting_notes
+             (id, title, audio_source, stt_mode, duration_sec, transcript, summary_markdown, status, error, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET
+               title = excluded.title,
+               audio_source = excluded.audio_source,
+               stt_mode = excluded.stt_mode,
+               duration_sec = excluded.duration_sec,
+               transcript = excluded.transcript,
+               summary_markdown = excluded.summary_markdown,
+               status = excluded.status,
+               error = excluded.error,
+               updated_at = excluded.updated_at",
+            params![
+                note.id,
+                note.title,
+                note.audio_source.as_str(),
+                note.stt_mode.as_str(),
+                note.duration_sec as i64,
+                note.transcript,
+                note.summary_markdown,
+                note.status.as_str(),
+                note.error,
+                note.created_at,
+                note.updated_at,
+            ],
+        )
+        .map_err(|e| format!("Failed to save meeting note: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_meeting_notes(
+        &self,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<MeetingNote>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let capped = limit.clamp(1, 200) as i64;
+        let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut items = Vec::new();
+        if let Some(q) = trimmed {
+            let escaped = q
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, audio_source, stt_mode, duration_sec, transcript, summary_markdown, status, error, created_at, updated_at
+                     FROM meeting_notes
+                     WHERE title LIKE ?1 ESCAPE '\\' OR transcript LIKE ?1 ESCAPE '\\' OR summary_markdown LIKE ?1 ESCAPE '\\'
+                     ORDER BY created_at DESC
+                     LIMIT ?2",
+                )
+                .map_err(|e| format!("Failed to prepare meeting notes search: {e}"))?;
+            let rows = stmt
+                .query_map(params![pattern, capped], Self::map_meeting_note_row)
+                .map_err(|e| format!("Failed to search meeting notes: {e}"))?;
+            for row in rows {
+                items.push(row.map_err(|e| format!("Failed to map meeting note row: {e}"))?);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, title, audio_source, stt_mode, duration_sec, transcript, summary_markdown, status, error, created_at, updated_at
+                     FROM meeting_notes
+                     ORDER BY created_at DESC
+                     LIMIT ?1",
+                )
+                .map_err(|e| format!("Failed to prepare meeting notes list: {e}"))?;
+            let rows = stmt
+                .query_map(params![capped], Self::map_meeting_note_row)
+                .map_err(|e| format!("Failed to list meeting notes: {e}"))?;
+            for row in rows {
+                items.push(row.map_err(|e| format!("Failed to map meeting note row: {e}"))?);
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn get_meeting_note_by_id(&self, id: &str) -> Result<Option<MeetingNote>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT id, title, audio_source, stt_mode, duration_sec, transcript, summary_markdown, status, error, created_at, updated_at
+             FROM meeting_notes
+             WHERE id = ?1",
+            params![id],
+            Self::map_meeting_note_row,
+        )
+        .optional()
+        .map_err(|e| format!("Failed to lookup meeting note: {e}"))
+    }
+
+    pub fn delete_meeting_note(&self, id: &str) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute("DELETE FROM meeting_notes WHERE id = ?1", params![id])
+            .map_err(|e| format!("Failed to delete meeting note: {e}"))?;
+        Ok(())
     }
 }

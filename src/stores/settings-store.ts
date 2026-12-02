@@ -8,6 +8,7 @@ import {
 import {
   broadcastSettingsUpdated,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_STT_SETTINGS,
   invokeCommand,
 } from '@/lib/tauri-bridge';
 
@@ -20,6 +21,7 @@ interface SettingsStoreState {
   loadMcpInfo: () => Promise<void>;
   updateSettings: (patch: PartialAppSettings) => Promise<AppSettings>;
   setApiKey: (apiKey: string) => Promise<boolean>;
+  setSttApiKey: (apiKey: string) => Promise<boolean>;
   applyExternalSettings: (settings: AppSettings) => void;
 }
 
@@ -68,6 +70,28 @@ export const useSettingsStore = create<SettingsStoreState>((set) => ({
         const nextSettings: AppSettings = {
           ...state.settings,
           llm: { ...state.settings.llm, hasApiKey: saved },
+        };
+        void broadcastSettingsUpdated(nextSettings);
+        return { settings: nextSettings, saving: false };
+      });
+      return saved;
+    } catch (err) {
+      set({ saving: false });
+      throw err;
+    }
+  },
+
+  setSttApiKey: async (apiKey) => {
+    set({ saving: true });
+    try {
+      const saved = await invokeCommand(COMMANDS.STT_SET_API_KEY, { apiKey });
+      set((state) => {
+        const nextSettings: AppSettings = {
+          ...state.settings,
+          stt: {
+            ...(state.settings.stt ?? DEFAULT_STT_SETTINGS),
+            hasCloudApiKey: saved,
+          },
         };
         void broadcastSettingsUpdated(nextSettings);
         return { settings: nextSettings, saving: false };

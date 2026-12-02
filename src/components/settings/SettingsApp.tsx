@@ -5,10 +5,13 @@ import {
   BatteryLow,
   CalendarClock,
   Check,
+  CheckCircle2,
   Clipboard,
+  Cloud,
   Copy,
   Cpu,
   Disc3,
+  Download,
   Droplets,
   EyeOff,
   Flame,
@@ -19,15 +22,19 @@ import {
   KeyRound,
   Layers,
   LayoutPanelTop,
+  Loader2,
   Lock,
+  Mic,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   ScrollText,
   Shield,
   ShieldAlert,
   Sparkles,
   Square,
+  Trash2,
   Upload,
   Video,
   Volume2,
@@ -43,20 +50,25 @@ import {
   type GuardSettings,
   type IslandLayoutSettings,
   type MediaSnapshot,
+  type MeetingAudioSource,
+  type SttMode,
 } from '@contracts/ipc';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useTeleprompterStore } from '@/stores/teleprompter-store';
 import { useCompanionStore } from '@/stores/companion-store';
 import { useSkillStore } from '@/stores/skill-store';
 import { useGuardStore } from '@/stores/guard-store';
+import { useMeetingStore } from '@/stores/meeting-store';
+import { useUpdaterStore } from '@/stores/updater-store';
 import {
   formatMeetingWhen,
   startCalendarTicker,
   useCalendarStore,
 } from '@/stores/calendar-store';
-import { copyToClipboard } from '@/lib/format';
+import { copyToClipboard, formatBytes } from '@/lib/format';
 import {
   DEFAULT_GUARD_SETTINGS,
+  DEFAULT_STT_SETTINGS,
   emitBridgeEvent,
   invokeCommand,
   isTauriRuntime,
@@ -72,6 +84,7 @@ import {
   upsertMockAgentTask,
 } from '@/lib/tauri-bridge';
 import { CompanionSprite } from '@/components/island/CompanionSprite';
+import { MarkdownContent } from '@/components/common/MarkdownContent';
 import { SkillStudioTab } from './SkillStudioTab';
 import { DailyReportCard } from './DailyReportCard';
 
@@ -193,6 +206,23 @@ export function SettingsApp() {
   const loadMcpInfo = useSettingsStore((s) => s.loadMcpInfo);
   const updateSettings = useSettingsStore((s) => s.updateSettings);
   const setApiKey = useSettingsStore((s) => s.setApiKey);
+  const setSttApiKey = useSettingsStore((s) => s.setSttApiKey);
+
+  // STT & Offline Model state (M16)
+  const offlineModel = useMeetingStore((s) => s.offlineModel);
+  const loadOfflineModelStatus = useMeetingStore((s) => s.loadOfflineModelStatus);
+  const downloadOfflineModel = useMeetingStore((s) => s.downloadOfflineModel);
+  const deleteOfflineModel = useMeetingStore((s) => s.deleteOfflineModel);
+
+  // GitHub Auto-Updater state (M17)
+  const updaterInfo = useUpdaterStore((s) => s.info);
+  const updaterProgress = useUpdaterStore((s) => s.progress);
+  const updaterChecking = useUpdaterStore((s) => s.checking);
+  const updaterInstalling = useUpdaterStore((s) => s.installing);
+  const updaterError = useUpdaterStore((s) => s.error);
+  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
+  const installUpdate = useUpdaterStore((s) => s.installUpdate);
+  const loadUpdaterStatus = useUpdaterStore((s) => s.loadStatus);
 
   const tpScript = useTeleprompterStore((s) => s.script);
   const tpNotes = useTeleprompterStore((s) => s.contextNotes);
@@ -246,6 +276,14 @@ export function SettingsApp() {
   const [defaultModel, setDefaultModel] = useState(settings.llm.defaultModel);
   const [visionModel, setVisionModel] = useState(settings.llm.visionModel);
   const [apiKeyInput, setApiKeyInput] = useState('');
+
+  // STT local form drafts
+  const sttSettings = settings.stt ?? DEFAULT_STT_SETTINGS;
+  const [sttCloudBaseUrl, setSttCloudBaseUrl] = useState(sttSettings.cloudBaseUrl);
+  const [sttCloudModel, setSttCloudModel] = useState(sttSettings.cloudModel || 'whisper-1');
+  const [sttLanguage, setSttLanguage] = useState(sttSettings.language || 'zh');
+  const [sttApiKeyInput, setSttApiKeyInput] = useState('');
+
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
   const [copiedMcp, setCopiedMcp] = useState(false);
 
@@ -269,6 +307,11 @@ export function SettingsApp() {
     void useSkillStore.getState().loadSkills();
     void useGuardStore.getState().loadMessages();
     void useCalendarStore.getState().loadNext();
+    void loadOfflineModelStatus();
+    void loadUpdaterStatus();
+    if (!useUpdaterStore.getState().silentChecked) {
+      void checkForUpdates({ silent: true });
+    }
     const stopCalendarTicker = startCalendarTicker();
 
     let disposed = false;
@@ -286,6 +329,12 @@ export function SettingsApp() {
       }),
       listenEvent(EVENTS.CALENDAR_UPDATED, (event) => {
         useCalendarStore.getState().handleUpdated(event);
+      }),
+      listenEvent(EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS, (status) => {
+        useMeetingStore.getState().handleModelDownloadProgress(status);
+      }),
+      listenEvent(EVENTS.UPDATER_PROGRESS, (progress) => {
+        useUpdaterStore.getState().handleProgress(progress);
       }),
       listenSettingsUpdated((nextSettings) => {
         useSettingsStore.getState().applyExternalSettings(nextSettings);
@@ -361,6 +410,12 @@ export function SettingsApp() {
   useEffect(() => {
     setAutoSummarizeInput(String(guardSettings.autoSummarizeCount));
   }, [guardSettings.autoSummarizeCount]);
+
+  useEffect(() => {
+    setSttCloudBaseUrl(sttSettings.cloudBaseUrl);
+    setSttCloudModel(sttSettings.cloudModel || 'whisper-1');
+    setSttLanguage(sttSettings.language || 'zh');
+  }, [sttSettings.cloudBaseUrl, sttSettings.cloudModel, sttSettings.language]);
 
   const showToast = (msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -651,6 +706,109 @@ export function SettingsApp() {
     }
   };
 
+  const handleUpdateSttMode = async (mode: SttMode) => {
+    try {
+      await updateSettings({ stt: { mode } });
+      showToast(mode === 'local' ? '默认转写已切换为本地离线模型' : '默认转写已切换为云端 Whisper API');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '保存失败');
+      showToast(`切换转写模式失败：${msg}`, true);
+    }
+  };
+
+  const handleUpdateSttAudioSource = async (audioSource: MeetingAudioSource) => {
+    try {
+      await updateSettings({ stt: { audioSource } });
+      showToast(
+        audioSource === 'system_and_mic'
+          ? '默认录音来源：系统声音 + 麦克风'
+          : '默认录音来源：仅麦克风',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '保存失败');
+      showToast(`切换录音来源失败：${msg}`, true);
+    }
+  };
+
+  const handleSaveSttCloudConfig = async () => {
+    try {
+      await updateSettings({
+        stt: {
+          cloudBaseUrl: sttCloudBaseUrl.trim(),
+          cloudModel: sttCloudModel.trim() || 'whisper-1',
+          language: sttLanguage.trim() || 'zh',
+        },
+      });
+      showToast('云端 STT 转写配置已保存');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '保存失败');
+      showToast(`保存 STT 配置失败：${msg}`, true);
+    }
+  };
+
+  const handleSaveSttApiKey = async () => {
+    if (!sttApiKeyInput.trim()) return;
+    try {
+      const saved = await setSttApiKey(sttApiKeyInput.trim());
+      setSttApiKeyInput('');
+      showToast(saved ? 'STT 独立 API Key 已加密存入系统钥匙串' : '已清除 STT 独立 API Key');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '保存失败');
+      showToast(`保存 STT API Key 失败：${msg}`, true);
+    }
+  };
+
+  const handleClearSttApiKey = async () => {
+    try {
+      await setSttApiKey('');
+      setSttApiKeyInput('');
+      showToast('已清除 STT 独立密钥（将自动复用上方 LLM API Key）');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '清除失败');
+      showToast(`清除 STT API Key 失败：${msg}`, true);
+    }
+  };
+
+  const handleDownloadOfflineModel = async () => {
+    try {
+      await downloadOfflineModel();
+      showToast('已开始下载本地离线语音模型（~150MB）');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '下载启动失败');
+      showToast(`启动离线模型下载失败：${msg}`, true);
+    }
+  };
+
+  const handleDeleteOfflineModel = async () => {
+    try {
+      await deleteOfflineModel();
+      showToast('已删除本地离线语音模型并释放磁盘空间');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '删除失败');
+      showToast(`删除离线模型失败：${msg}`, true);
+    }
+  };
+
+  const handleCheckUpdate = async () => {
+    const res = await checkForUpdates({ silent: false });
+    if (!res) {
+      showToast(useUpdaterStore.getState().error || '检查更新失败，请稍后重试', true);
+    } else if (res.hasUpdate) {
+      showToast(`发现新版本 v${res.latestVersion}，可一键自动安装`);
+    } else {
+      showToast(`当前 v${res.currentVersion} 已是最新版本`);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    try {
+      await installUpdate();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '更新失败');
+      showToast(`自动更新失败：${msg}`, true);
+    }
+  };
+
   // ============================================================================
   // Demo Sandbox Triggers
   // ============================================================================
@@ -775,7 +933,7 @@ export function SettingsApp() {
   const triggerDemoDragWake = async (active: boolean) => {
     await emitBridgeEvent(EVENTS.DRAG_WAKE, {
       active,
-      cursorX: active ? 460 : 380,
+      cursorX: active ? 460 : 410,
     });
     showToast(active ? '已唤醒 DRAG_MORPH 磁吸吞吐态' : '已退出磁吸吞吐态');
   };
@@ -1000,7 +1158,7 @@ export function SettingsApp() {
     setMockAvState({ cameraActive: false, micActive: false });
     await triggerDemoResetBroadcast();
     await emitBridgeEvent(EVENTS.MEDIA_UPDATED, null);
-    await emitBridgeEvent(EVENTS.DRAG_WAKE, { active: false, cursorX: 380 });
+    await emitBridgeEvent(EVENTS.DRAG_WAKE, { active: false, cursorX: 410 });
     await emitBridgeEvent(EVENTS.DEVICE_AV_CHANGED, {
       cameraActive: false,
       micActive: false,
@@ -1047,7 +1205,7 @@ export function SettingsApp() {
                 IslandAI
               </h1>
               <p className="font-mono-num text-[10px] text-zinc-500">
-                v1.0.0 · {isTauriRuntime() ? 'Native' : 'Preview'}
+                v{updaterInfo?.currentVersion ?? '1.0.4'} · {isTauriRuntime() ? 'Native' : 'Preview'}
               </p>
             </div>
           </div>
@@ -1068,8 +1226,13 @@ export function SettingsApp() {
                   }`}
                 >
                   <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-zinc-100' : 'text-zinc-500'}`} />
-                  <div className="min-w-0">
-                    <div className="text-[12.5px] font-medium leading-tight">{item.label}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-[12.5px] font-medium leading-tight">{item.label}</span>
+                      {item.id === 'general' && updaterInfo?.hasUpdate && (
+                        <span className="h-2 w-2 shrink-0 rounded-full bg-red-500" />
+                      )}
+                    </div>
                     <div className="mt-0.5 truncate text-[10px] text-zinc-500">{item.desc}</div>
                   </div>
                 </button>
@@ -1279,6 +1442,167 @@ export function SettingsApp() {
               <p className="text-[11px] text-zinc-500">
                 支持标准 Tauri 组合键格式（如 Alt+Shift+Space、Ctrl+Alt+T）。若与其他软件冲突会自动提示并保留原绑定。
               </p>
+            </div>
+
+            {/* Software Auto-Updater Card (GitHub One-Click Update) */}
+            <div className="space-y-4 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-white/[0.06] ring-1 ring-white/[0.08]">
+                    <Download className="h-4 w-4 text-sky-300" />
+                  </span>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13.5px] font-semibold text-zinc-100">
+                        软件更新（GitHub 一键更新）
+                      </span>
+                      <span className="font-mono-num rounded-full bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-zinc-300 ring-1 ring-white/[0.08]">
+                        当前 v{updaterInfo?.currentVersion ?? '1.0.4'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11.5px] text-zinc-400">
+                      自动检查 GitHub Releases，支持安装包校验与一键静默升级重启
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={updaterChecking || updaterInstalling}
+                  onClick={() => void handleCheckUpdate()}
+                  className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-white/[0.08] px-3 py-1.5 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.15] disabled:opacity-45"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${updaterChecking ? 'animate-spin' : ''}`} />
+                  <span>{updaterChecking ? '检查中...' : '检查更新'}</span>
+                </button>
+              </div>
+
+              {/* Up-to-date indicator */}
+              {!updaterChecking &&
+                ((updaterInfo && !updaterInfo.hasUpdate) ||
+                  updaterProgress.status === 'up_to_date') && (
+                  <div className="flex items-center gap-2 rounded-xl bg-emerald-500/[0.08] px-3.5 py-2.5 text-[12px] font-medium text-emerald-300 ring-1 ring-emerald-400/25">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>当前已是最新版本（v{updaterInfo?.currentVersion ?? '1.0.4'}）</span>
+                  </div>
+                )}
+
+              {/* New update available */}
+              {updaterInfo?.hasUpdate && (
+                <div className="space-y-3 rounded-xl bg-sky-500/[0.06] p-4 ring-1 ring-sky-400/25">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-full bg-sky-400/20 px-2.5 py-0.5 font-mono-num text-[11px] font-semibold text-sky-200 ring-1 ring-sky-400/35">
+                        新版本 v{updaterInfo.latestVersion}
+                      </span>
+                      <span className="text-[12.5px] font-semibold text-zinc-100">
+                        {updaterInfo.releaseName || `IslandAI v${updaterInfo.latestVersion}`}
+                      </span>
+                    </div>
+                    {updaterInfo.publishedAt && (
+                      <span className="font-mono-num text-[10.5px] text-zinc-400">
+                        {new Date(updaterInfo.publishedAt).toLocaleDateString('zh-CN')}
+                      </span>
+                    )}
+                  </div>
+
+                  {updaterInfo.releaseNotes && (
+                    <div className="island-scroll max-h-[160px] overflow-y-auto rounded-xl bg-black/40 p-3 ring-1 ring-white/[0.06]">
+                      <MarkdownContent content={updaterInfo.releaseNotes} compact />
+                    </div>
+                  )}
+
+                  {updaterInfo.assetName && (
+                    <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                      <span className="font-mono-num truncate">{updaterInfo.assetName}</span>
+                      {typeof updaterInfo.assetSizeBytes === 'number' &&
+                        updaterInfo.assetSizeBytes > 0 && (
+                          <span className="font-mono-num shrink-0">
+                            {formatBytes(updaterInfo.assetSizeBytes)}
+                          </span>
+                        )}
+                    </div>
+                  )}
+
+                  {/* Active Download / Verify / Install Progress */}
+                  {(updaterProgress.status === 'downloading' ||
+                    updaterProgress.status === 'verifying' ||
+                    updaterProgress.status === 'installing') && (
+                    <div className="space-y-1.5 rounded-xl bg-black/45 p-3 ring-1 ring-white/[0.07]">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="flex items-center gap-1.5 font-medium text-sky-200">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>
+                            {updaterProgress.message ||
+                              (updaterProgress.status === 'verifying'
+                                ? '正在进行 SHA-256 完整性校验...'
+                                : updaterProgress.status === 'installing'
+                                  ? '正在启动安装程序并重启...'
+                                  : '正在下载更新安装包...')}
+                          </span>
+                        </span>
+                        <span className="font-mono-num text-zinc-300">
+                          {Math.round(updaterProgress.progress)}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                        <div
+                          className="h-full rounded-full bg-sky-400 transition-all duration-200"
+                          style={{
+                            width: `${Math.max(3, Math.min(100, updaterProgress.progress))}%`,
+                          }}
+                        />
+                      </div>
+                      {updaterProgress.totalBytes > 0 && (
+                        <div className="font-mono-num text-right text-[10px] text-zinc-400">
+                          {formatBytes(updaterProgress.downloadedBytes)} /{' '}
+                          {formatBytes(updaterProgress.totalBytes)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={updaterInstalling}
+                      onClick={() => void handleInstallUpdate()}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sky-400 px-4 py-2 text-[12px] font-semibold text-zinc-950 shadow-sm transition hover:bg-sky-300 disabled:cursor-not-allowed disabled:opacity-55"
+                    >
+                      {updaterInstalling ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>
+                            {updaterProgress.status === 'verifying'
+                              ? 'SHA-256 校验中...'
+                              : updaterProgress.status === 'installing'
+                                ? '正在安装并重启...'
+                                : '正在下载更新...'}
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="h-3.5 w-3.5" />
+                          <span>一键下载并自动更新</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {updaterError && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-200 ring-1 ring-amber-400/25">
+                  <span>{updaterError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleCheckUpdate()}
+                    className="shrink-0 cursor-pointer rounded-lg bg-amber-400/20 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/30"
+                  >
+                    重试
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -2026,6 +2350,286 @@ export function SettingsApp() {
                     清除
                   </button>
                 )}
+              </div>
+            </div>
+
+            {/* Speech-to-Text & Offline Model Management Card (M16) */}
+            <div className="space-y-4 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Mic className="h-4 w-4 text-emerald-300" />
+                  <span className="text-[13.5px] font-semibold text-zinc-100">
+                    语音转写与离线模型 (STT)
+                  </span>
+                </div>
+                <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[10.5px] text-zinc-300 ring-1 ring-white/[0.08]">
+                  会议纪要双引擎
+                </span>
+              </div>
+
+              {/* Default Mode & Default Audio Source */}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-[11.5px] font-medium text-zinc-300">默认转写模式</label>
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-black/45 p-1 ring-1 ring-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={() => void handleUpdateSttMode('cloud')}
+                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                        sttSettings.mode === 'cloud'
+                          ? 'bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/35'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <Cloud className="h-3.5 w-3.5" />
+                      <span>云端 Whisper</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleUpdateSttMode('local')}
+                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                        sttSettings.mode === 'local'
+                          ? 'bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/35'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <Cpu className="h-3.5 w-3.5" />
+                      <span>本地离线 ~150MB</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11.5px] font-medium text-zinc-300">默认录音来源</label>
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-black/45 p-1 ring-1 ring-white/[0.08]">
+                    <button
+                      type="button"
+                      onClick={() => void handleUpdateSttAudioSource('system_and_mic')}
+                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                        sttSettings.audioSource === 'system_and_mic'
+                          ? 'bg-white/[0.14] text-zinc-100 ring-1 ring-white/15'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                      <span>系统声 + 麦</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleUpdateSttAudioSource('mic_only')}
+                      className={`flex cursor-pointer items-center justify-center gap-1 rounded-lg py-1.5 text-[11.5px] font-medium transition ${
+                        sttSettings.audioSource === 'mic_only'
+                          ? 'bg-white/[0.14] text-zinc-100 ring-1 ring-white/15'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      <Mic className="h-3.5 w-3.5" />
+                      <span>仅麦克风</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Cloud Whisper API Independent Config */}
+              <div className="space-y-3 rounded-xl bg-black/30 p-3.5 ring-1 ring-white/[0.06]">
+                <div className="text-[12px] font-medium text-zinc-200">
+                  云端 STT 独立配置（留空项自动复用上方 LLM 配置）
+                </div>
+
+                <div className="grid grid-cols-[1.4fr_1fr_0.6fr] gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">STT Base URL</label>
+                    <input
+                      type="text"
+                      value={sttCloudBaseUrl}
+                      onChange={(e) => setSttCloudBaseUrl(e.target.value)}
+                      placeholder="留空复用 LLM Base URL"
+                      className="w-full rounded-xl bg-black/50 px-3 py-1.5 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">STT 模型</label>
+                    <input
+                      type="text"
+                      value={sttCloudModel}
+                      onChange={(e) => setSttCloudModel(e.target.value)}
+                      placeholder="whisper-1"
+                      className="w-full rounded-xl bg-black/50 px-3 py-1.5 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] text-zinc-400">语种</label>
+                    <input
+                      type="text"
+                      value={sttLanguage}
+                      onChange={(e) => setSttLanguage(e.target.value)}
+                      placeholder="zh"
+                      className="w-full rounded-xl bg-black/50 px-3 py-1.5 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSaveSttCloudConfig()}
+                    className="cursor-pointer rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                  >
+                    保存 STT 参数
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 border-t border-white/[0.06] pt-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11.5px] font-medium text-zinc-300">
+                      独立 STT API Key（选填）
+                    </span>
+                    {sttSettings.hasCloudApiKey ? (
+                      <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-400/30">
+                        已独立加密存储
+                      </span>
+                    ) : (
+                      <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-zinc-400">
+                        留空时自动复用 LLM Key
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="password"
+                      autoComplete="off"
+                      value={sttApiKeyInput}
+                      onChange={(e) => setSttApiKeyInput(e.target.value)}
+                      placeholder={
+                        sttSettings.hasCloudApiKey
+                          ? '输入新 STT Key 以覆盖...'
+                          : '留空则自动复用上方 LLM API Key'
+                      }
+                      className="flex-1 rounded-xl bg-black/50 px-3 py-1.5 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                    />
+                    <button
+                      type="button"
+                      disabled={saving || !sttApiKeyInput.trim()}
+                      onClick={() => void handleSaveSttApiKey()}
+                      className="cursor-pointer rounded-xl bg-white/[0.12] px-3.5 py-1.5 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/12 transition hover:bg-white/[0.18] disabled:opacity-40"
+                    >
+                      保存密钥
+                    </button>
+                    {sttSettings.hasCloudApiKey && (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleClearSttApiKey()}
+                        className="cursor-pointer rounded-xl px-2.5 py-1.5 text-[11.5px] text-zinc-400 transition hover:bg-red-500/15 hover:text-red-300"
+                      >
+                        清除
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Local Offline Model Management Sub-Card */}
+              <div className="space-y-2.5 rounded-xl bg-emerald-500/[0.05] p-3.5 ring-1 ring-emerald-400/20">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[12.5px] font-semibold text-zinc-100">
+                        {offlineModel?.name ?? 'Whisper Tiny（多语言离线语音模型，约 151MB）'}
+                      </span>
+                      <span className="font-mono-num rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] text-zinc-300">
+                        ~{offlineModel?.sizeMb ?? 151} MB
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      按需下载到本地，会议录音完全离线转写，零音频上传更私密
+                    </p>
+                  </div>
+
+                  {offlineModel?.installed ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/18 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-300 ring-1 ring-emerald-400/35">
+                      <Check className="h-3 w-3" />
+                      已安装
+                    </span>
+                  ) : offlineModel?.downloading ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-sky-500/18 px-2.5 py-0.5 text-[10.5px] font-medium text-sky-300 ring-1 ring-sky-400/35">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      下载中
+                    </span>
+                  ) : (
+                    <span className="shrink-0 rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[10.5px] text-zinc-400">
+                      未下载
+                    </span>
+                  )}
+                </div>
+
+                {offlineModel?.downloading && (
+                  <div className="space-y-1">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/50">
+                      <div
+                        className="h-full rounded-full bg-emerald-400 transition-all duration-200"
+                        style={{
+                          width: `${Math.max(2, Math.min(100, offlineModel.progress))}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between font-mono-num text-[10.5px] text-emerald-200/90">
+                      <span>正在下载离线语音模型...</span>
+                      <span>
+                        {Math.round(offlineModel.progress)}% ·{' '}
+                        {formatBytes(offlineModel.downloadedBytes)} /{' '}
+                        {formatBytes(
+                          offlineModel.totalBytes || (offlineModel.sizeMb || 151) * 1024 * 1024,
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {offlineModel?.error && (
+                  <p className="rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-200">
+                    {offlineModel.error}
+                  </p>
+                )}
+
+                {offlineModel?.installed && offlineModel.path && (
+                  <p className="truncate font-mono-num text-[10px] text-zinc-500">
+                    模型路径：{offlineModel.path}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-0.5">
+                  {offlineModel?.installed ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteOfflineModel()}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-red-500/15 px-3 py-1.5 text-[11.5px] font-medium text-red-200 ring-1 ring-red-400/25 transition hover:bg-red-500/25"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>删除释放空间</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Boolean(offlineModel?.downloading)}
+                      onClick={() => void handleDownloadOfflineModel()}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-400 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {offlineModel?.downloading ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>下载中 ({Math.round(offlineModel.progress)}%)</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="h-3.5 w-3.5" />
+                          <span>一键下载离线模型 (~{offlineModel?.sizeMb ?? 151}MB)</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
