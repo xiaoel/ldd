@@ -1,0 +1,2406 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  BarChart3,
+  BatteryLow,
+  CalendarClock,
+  Check,
+  Clipboard,
+  Copy,
+  Cpu,
+  Disc3,
+  Droplets,
+  EyeOff,
+  Flame,
+  FlaskConical,
+  Heart,
+  Inbox,
+  Keyboard,
+  KeyRound,
+  Layers,
+  LayoutPanelTop,
+  Lock,
+  Play,
+  Plus,
+  RotateCcw,
+  ScrollText,
+  Shield,
+  ShieldAlert,
+  Sparkles,
+  Square,
+  Upload,
+  Video,
+  Volume2,
+  WandSparkles,
+  X,
+} from 'lucide-react';
+import {
+  COMMANDS,
+  EVENTS,
+  type AgentTaskState,
+  type CalendarSettings,
+  type ForegroundContext,
+  type GuardSettings,
+  type IslandLayoutSettings,
+  type MediaSnapshot,
+} from '@contracts/ipc';
+import { useSettingsStore } from '@/stores/settings-store';
+import { useTeleprompterStore } from '@/stores/teleprompter-store';
+import { useCompanionStore } from '@/stores/companion-store';
+import { useSkillStore } from '@/stores/skill-store';
+import { useGuardStore } from '@/stores/guard-store';
+import {
+  formatMeetingWhen,
+  startCalendarTicker,
+  useCalendarStore,
+} from '@/stores/calendar-store';
+import { copyToClipboard } from '@/lib/format';
+import {
+  DEFAULT_GUARD_SETTINGS,
+  emitBridgeEvent,
+  invokeCommand,
+  isTauriRuntime,
+  listenEvent,
+  listenSettingsUpdated,
+  listenTeleprompterScriptUpdated,
+  pushMockClipboardItem,
+  setMockAvState,
+  setMockForegroundContext,
+  setMockMediaState,
+  triggerCompanionPetBroadcast,
+  triggerDemoResetBroadcast,
+  upsertMockAgentTask,
+} from '@/lib/tauri-bridge';
+import { CompanionSprite } from '@/components/island/CompanionSprite';
+import { SkillStudioTab } from './SkillStudioTab';
+import { DailyReportCard } from './DailyReportCard';
+
+type SettingsSection =
+  | 'general'
+  | 'teleprompter'
+  | 'calendar'
+  | 'studio'
+  | 'guard'
+  | 'ai_mcp'
+  | 'sandbox';
+
+interface LlmPreset {
+  id: string;
+  label: string;
+  hint: string;
+  baseUrl: string;
+  defaultModel: string;
+  visionModel: string;
+}
+
+const LLM_PRESETS: LlmPreset[] = [
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    hint: '高性价比中文推理',
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    visionModel: 'deepseek-chat',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    hint: 'GPT-4o 多模态旗舰',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    visionModel: 'gpt-4o',
+  },
+  {
+    id: 'ollama',
+    label: '本地 Ollama',
+    hint: '零云端隐私离线运行',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen2.5:7b',
+    visionModel: 'llama3.2-vision',
+  },
+];
+
+const COMPANION_PRESETS: Array<{
+  id: IslandLayoutSettings['companionPreset'];
+  label: string;
+  desc: string;
+}> = [
+  { id: 'cat', label: '赛博打工猫', desc: '戴耳机听歌 / 安全帽搬砖 / 端杯提醒喝水' },
+  { id: 'orb', label: '极简液态光球', desc: '苹果级精密轨道与流体光核呼吸' },
+  { id: 'bot', label: '像素机甲助手', desc: '暗钛面罩 + 动态 LED 矩阵表情' },
+  { id: 'none', label: '关闭搭子', desc: '保留纯极简呼吸微光点' },
+];
+
+const DEFAULT_CALENDAR_SETTINGS: CalendarSettings = {
+  enabled: false,
+  icsUrl: '',
+  refreshMinutes: 15,
+};
+
+const DEMO_COVER_SVG =
+  'data:image/svg+xml;utf8,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#1E293B"/>
+          <stop offset="55%" stop-color="#0F172A"/>
+          <stop offset="100%" stop-color="#020617"/>
+        </linearGradient>
+      </defs>
+      <rect width="120" height="120" rx="18" fill="url(#g)"/>
+      <circle cx="60" cy="60" r="38" fill="none" stroke="#38BDF8" stroke-opacity="0.28" stroke-width="1.5"/>
+      <circle cx="60" cy="60" r="26" fill="none" stroke="#94A3B8" stroke-opacity="0.22" stroke-width="1"/>
+      <circle cx="60" cy="60" r="14" fill="#38BDF8" fill-opacity="0.22"/>
+      <circle cx="60" cy="60" r="5" fill="#E2E8F0"/>
+    </svg>`,
+  );
+
+function ToggleSwitch({
+  checked,
+  onChange,
+  disabled,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-[22px] w-[40px] shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors disabled:opacity-40 ${
+        checked ? 'bg-zinc-100' : 'bg-white/12'
+      }`}
+    >
+      <span
+        className={`inline-block h-[18px] w-[18px] rounded-full shadow-sm transition-transform ${
+          checked ? 'translate-x-[18px] bg-zinc-950' : 'translate-x-0 bg-zinc-300'
+        }`}
+      />
+    </button>
+  );
+}
+
+export function SettingsApp() {
+  const settings = useSettingsStore((s) => s.settings);
+  const mcpInfo = useSettingsStore((s) => s.mcpInfo);
+  const saving = useSettingsStore((s) => s.saving);
+  const loadSettings = useSettingsStore((s) => s.loadSettings);
+  const loadMcpInfo = useSettingsStore((s) => s.loadMcpInfo);
+  const updateSettings = useSettingsStore((s) => s.updateSettings);
+  const setApiKey = useSettingsStore((s) => s.setApiKey);
+
+  const tpScript = useTeleprompterStore((s) => s.script);
+  const tpNotes = useTeleprompterStore((s) => s.contextNotes);
+  const loadTpScript = useTeleprompterStore((s) => s.loadScript);
+  const saveTpScript = useTeleprompterStore((s) => s.saveScript);
+
+  const continuousActiveMins = useCompanionStore((s) => s.continuousActiveMins);
+  const hydrateSuggested = useCompanionStore((s) => s.hydrateSuggested);
+  const acknowledgeHydrate = useCompanionStore((s) => s.acknowledgeHydrate);
+
+  const [section, setSection] = useState<SettingsSection>('general');
+  const [studioSubTab, setStudioSubTab] = useState<'skills' | 'report'>('skills');
+
+  const [localTopOffset, setLocalTopOffset] = useState(settings.layout.topOffsetPx);
+  const [localFontSize, setLocalFontSize] = useState(settings.teleprompter.fontSizePx);
+  const [localOpacity, setLocalOpacity] = useState(settings.teleprompter.opacity);
+  const [localSpeed, setLocalSpeed] = useState(settings.teleprompter.scrollSpeed);
+  const [fullscreenWhitelistInput, setFullscreenWhitelistInput] = useState(
+    settings.layout.fullscreenWhitelist.join(', '),
+  );
+  const [calendarDraft, setCalendarDraft] = useState<CalendarSettings>(
+    settings.calendar ?? DEFAULT_CALENDAR_SETTINGS,
+  );
+  const calendarEvent = useCalendarStore((s) => s.nextEvent);
+  const calendarLoading = useCalendarStore((s) => s.loading);
+  const calendarNow = useCalendarStore((s) => s.now);
+  const calendarError = useCalendarStore((s) => s.error);
+
+  const [quickAskShortcutInput, setQuickAskShortcutInput] = useState(
+    settings.quickAskShortcut || 'Alt+Shift+Space',
+  );
+  const [teleprompterShortcutInput, setTeleprompterShortcutInput] = useState(
+    settings.teleprompterShortcut || 'Alt+Shift+T',
+  );
+  const [demoContextIndex, setDemoContextIndex] = useState(0);
+
+  const [scriptDraft, setScriptDraft] = useState(tpScript);
+  const [notesDraft, setNotesDraft] = useState(tpNotes);
+  const [savingScript, setSavingScript] = useState(false);
+
+  // Guard settings local tag inputs
+  const guardSettings: GuardSettings = settings.guard ?? DEFAULT_GUARD_SETTINGS;
+  const [keywordInput, setKeywordInput] = useState('');
+  const [mutedSourceInput, setMutedSourceInput] = useState('');
+  const [autoSummarizeInput, setAutoSummarizeInput] = useState(
+    String(guardSettings.autoSummarizeCount),
+  );
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+
+  const [baseUrl, setBaseUrl] = useState(settings.llm.baseUrl);
+  const [defaultModel, setDefaultModel] = useState(settings.llm.defaultModel);
+  const [visionModel, setVisionModel] = useState(settings.llm.visionModel);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
+  const [copiedMcp, setCopiedMcp] = useState(false);
+
+  const agentDemoTimerRef = useRef<number | null>(null);
+  const meetingDemoTimerRef = useRef<number | null>(null);
+  const debounceTimersRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    void loadSettings().then(async () => {
+      try {
+        const enabled = await invokeCommand(COMMANDS.AUTOSTART_GET);
+        if (enabled !== useSettingsStore.getState().settings.launchAtStartup) {
+          await updateSettings({ launchAtStartup: enabled });
+        }
+      } catch {
+        // Keep the persisted setting when OS autostart state cannot be read.
+      }
+    });
+    void loadMcpInfo();
+    void loadTpScript();
+    void useSkillStore.getState().loadSkills();
+    void useGuardStore.getState().loadMessages();
+    void useCalendarStore.getState().loadNext();
+    const stopCalendarTicker = startCalendarTicker();
+
+    let disposed = false;
+    let unlisteners: Array<() => void> = [];
+
+    void Promise.all([
+      listenEvent(EVENTS.COMPANION_ACTIVITY, (activity) => {
+        useCompanionStore.getState().handleActivityEvent(activity);
+      }),
+      listenEvent(EVENTS.SKILLS_UPDATED, (skills) => {
+        useSkillStore.getState().setSkills(skills);
+      }),
+      listenEvent(EVENTS.GUARD_MESSAGE_RECEIVED, (msg) => {
+        useGuardStore.getState().handleMessageReceived(msg);
+      }),
+      listenEvent(EVENTS.CALENDAR_UPDATED, (event) => {
+        useCalendarStore.getState().handleUpdated(event);
+      }),
+      listenSettingsUpdated((nextSettings) => {
+        useSettingsStore.getState().applyExternalSettings(nextSettings);
+      }),
+      listenTeleprompterScriptUpdated((payload) => {
+        useTeleprompterStore.getState().applyExternalScript(payload);
+      }),
+    ]).then((list) => {
+      if (disposed) {
+        list.forEach((fn) => fn());
+      } else {
+        unlisteners = list;
+      }
+    });
+
+    return () => {
+      disposed = true;
+      stopCalendarTicker();
+      unlisteners.forEach((fn) => {
+        try {
+          fn();
+        } catch {
+          // Ignore cleanup errors
+        }
+      });
+      if (agentDemoTimerRef.current !== null) {
+        window.clearInterval(agentDemoTimerRef.current);
+        agentDemoTimerRef.current = null;
+      }
+      if (meetingDemoTimerRef.current !== null) {
+        window.clearTimeout(meetingDemoTimerRef.current);
+        meetingDemoTimerRef.current = null;
+      }
+      for (const id of Object.values(debounceTimersRef.current)) {
+        window.clearTimeout(id);
+      }
+    };
+  }, [loadSettings, loadMcpInfo, loadTpScript]);
+
+  useEffect(() => {
+    setLocalTopOffset(settings.layout.topOffsetPx);
+    setLocalFontSize(settings.teleprompter.fontSizePx);
+    setLocalOpacity(settings.teleprompter.opacity);
+    setLocalSpeed(settings.teleprompter.scrollSpeed);
+    setFullscreenWhitelistInput(settings.layout.fullscreenWhitelist.join(', '));
+    setQuickAskShortcutInput(settings.quickAskShortcut || 'Alt+Shift+Space');
+    setTeleprompterShortcutInput(settings.teleprompterShortcut || 'Alt+Shift+T');
+  }, [
+    settings.layout.topOffsetPx,
+    settings.layout.fullscreenWhitelist,
+    settings.teleprompter.fontSizePx,
+    settings.teleprompter.opacity,
+    settings.teleprompter.scrollSpeed,
+    settings.quickAskShortcut,
+    settings.teleprompterShortcut,
+  ]);
+
+  useEffect(() => {
+    setScriptDraft(tpScript);
+    setNotesDraft(tpNotes);
+  }, [tpScript, tpNotes]);
+
+  useEffect(() => {
+    setBaseUrl(settings.llm.baseUrl);
+    setDefaultModel(settings.llm.defaultModel);
+    setVisionModel(settings.llm.visionModel);
+  }, [settings.llm.baseUrl, settings.llm.defaultModel, settings.llm.visionModel]);
+
+  useEffect(() => {
+    setCalendarDraft(settings.calendar ?? DEFAULT_CALENDAR_SETTINGS);
+  }, [settings.calendar]);
+
+  useEffect(() => {
+    setAutoSummarizeInput(String(guardSettings.autoSummarizeCount));
+  }, [guardSettings.autoSummarizeCount]);
+
+  const showToast = (msg: string, isError = false) => {
+    setToast({ msg, isError });
+    window.setTimeout(() => {
+      setToast((cur) => (cur?.msg === msg ? null : cur));
+    }, 2600);
+  };
+
+  const scheduleDebounced = (key: string, fn: () => void, delayMs = 120) => {
+    const prev = debounceTimersRef.current[key];
+    if (prev !== undefined) {
+      window.clearTimeout(prev);
+    }
+    debounceTimersRef.current[key] = window.setTimeout(() => {
+      delete debounceTimersRef.current[key];
+      fn();
+    }, delayMs);
+  };
+
+  const handleTopOffsetChange = (val: number) => {
+    setLocalTopOffset(val);
+    scheduleDebounced('topOffset', () => {
+      void updateSettings({ layout: { topOffsetPx: val } }).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err || '保存失败');
+        showToast(`更新顶部间距失败：${msg}`, true);
+      });
+    });
+  };
+
+  const commitFullscreenWhitelist = () => {
+    const next = fullscreenWhitelistInput
+      .split(/[,，]/)
+      .map((name) => name.trim())
+      .filter(Boolean);
+    const current = settings.layout.fullscreenWhitelist;
+    if (next.length === current.length && next.every((name, i) => name === current[i])) {
+      return;
+    }
+    void updateSettings({ layout: { fullscreenWhitelist: next } }).catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err || '保存失败');
+      showToast(`更新全屏白名单失败：${msg}`, true);
+    });
+  };
+
+  const handleToggleAutostart = async (enabled: boolean) => {
+    try {
+      const applied = await invokeCommand(COMMANDS.AUTOSTART_SET, { enabled });
+      await updateSettings({ launchAtStartup: applied });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '未知错误');
+      showToast(`设置开机自启失败：${msg}`, true);
+    }
+  };
+
+  const handleSaveCalendar = async () => {
+    const next: CalendarSettings = {
+      enabled: calendarDraft.enabled,
+      icsUrl: calendarDraft.icsUrl.trim(),
+      refreshMinutes: Math.min(
+        120,
+        Math.max(5, Math.round(calendarDraft.refreshMinutes || 15)),
+      ),
+    };
+    try {
+      await updateSettings({ calendar: next });
+      setCalendarDraft(next);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '未知错误');
+      showToast(`保存日程配置失败：${msg}`, true);
+      return;
+    }
+
+    if (next.enabled && next.icsUrl) {
+      try {
+        await useCalendarStore.getState().refresh();
+        showToast('已保存并刷新');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || '未知错误');
+        showToast(`日历刷新失败：${msg}`, true);
+      }
+    } else {
+      useCalendarStore.getState().clear();
+      showToast('日程已关闭');
+    }
+  };
+
+  const handleFontSizeChange = (val: number) => {
+    setLocalFontSize(val);
+    scheduleDebounced('tpFontSize', () => {
+      void updateSettings({ teleprompter: { fontSizePx: val } }).catch(() => {
+        showToast('更新提词字号失败', true);
+      });
+    });
+  };
+
+  const handleOpacityChange = (val: number) => {
+    setLocalOpacity(val);
+    scheduleDebounced('tpOpacity', () => {
+      void updateSettings({ teleprompter: { opacity: val } }).catch(() => {
+        showToast('更新背景透明度失败', true);
+      });
+    });
+  };
+
+  const handleSpeedChange = (val: number) => {
+    setLocalSpeed(val);
+    scheduleDebounced('tpSpeed', () => {
+      void updateSettings({ teleprompter: { scrollSpeed: val } }).catch(() => {
+        showToast('更新滚屏速度失败', true);
+      });
+    });
+  };
+
+  const handleToggleCaptureExcluded = async (nextWant: boolean) => {
+    try {
+      const applied = await invokeCommand(COMMANDS.SET_CAPTURE_EXCLUDED, {
+        excluded: nextWant,
+      });
+      if (nextWant && !applied) {
+        await updateSettings({ teleprompter: { excludeFromCapture: false } });
+        showToast('当前系统不支持防录屏，未能开启隐身保护', true);
+        return;
+      }
+      const effective = nextWant ? Boolean(applied) : false;
+      await updateSettings({ teleprompter: { excludeFromCapture: effective } });
+      showToast(
+        effective ? '已开启系统级防录屏隐身保护' : '已关闭防录屏隐身保护',
+      );
+    } catch {
+      await updateSettings({ teleprompter: { excludeFromCapture: false } }).catch(() => {});
+      showToast('当前系统不支持防录屏，切换失败', true);
+    }
+  };
+
+  const handleSaveShortcuts = async () => {
+    const qa = quickAskShortcutInput.trim();
+    const tp = teleprompterShortcutInput.trim();
+    if (!qa || !tp) {
+      showToast('快捷键不能为空', true);
+      return;
+    }
+    try {
+      await updateSettings({
+        quickAskShortcut: qa,
+        teleprompterShortcut: tp,
+      });
+      showToast('全局快捷键已更新并即时注册生效');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '快捷键注册冲突');
+      setQuickAskShortcutInput(settings.quickAskShortcut || 'Alt+Shift+Space');
+      setTeleprompterShortcutInput(settings.teleprompterShortcut || 'Alt+Shift+T');
+      showToast(`快捷键注册失败：${msg}`, true);
+    }
+  };
+
+  const handleSaveTeleprompterScript = async () => {
+    setSavingScript(true);
+    try {
+      await saveTpScript(scriptDraft, notesDraft);
+      showToast('默认提词稿与背景知识库已保存同步');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '未知错误');
+      showToast(`保存提词稿失败：${msg}`, true);
+    } finally {
+      setSavingScript(false);
+    }
+  };
+
+  const handleUpdateGuard = async (patch: Partial<GuardSettings>) => {
+    const next: GuardSettings = { ...guardSettings, ...patch };
+    try {
+      await updateSettings({ guard: next });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '保存失败');
+      showToast(`保存降噪门卫规则失败：${msg}`, true);
+    }
+  };
+
+  const commitAutoSummarizeCount = () => {
+    const parsed = Number(autoSummarizeInput);
+    const next = Number.isFinite(parsed)
+      ? Math.min(50, Math.max(1, Math.round(parsed)))
+      : guardSettings.autoSummarizeCount;
+    setAutoSummarizeInput(String(next));
+    if (next !== guardSettings.autoSummarizeCount) {
+      void handleUpdateGuard({ autoSummarizeCount: next });
+    }
+  };
+
+  const handleAddUrgentKeyword = () => {
+    const kw = keywordInput.trim();
+    if (!kw) return;
+    if (guardSettings.urgentKeywords.includes(kw)) {
+      setKeywordInput('');
+      return;
+    }
+    setKeywordInput('');
+    void handleUpdateGuard({
+      urgentKeywords: [...guardSettings.urgentKeywords, kw],
+    });
+  };
+
+  const handleRemoveUrgentKeyword = (kw: string) => {
+    void handleUpdateGuard({
+      urgentKeywords: guardSettings.urgentKeywords.filter((k) => k !== kw),
+    });
+  };
+
+  const handleAddMutedSource = () => {
+    const src = mutedSourceInput.trim();
+    if (!src) return;
+    if (guardSettings.mutedSources.includes(src)) {
+      setMutedSourceInput('');
+      return;
+    }
+    setMutedSourceInput('');
+    void handleUpdateGuard({
+      mutedSources: [...guardSettings.mutedSources, src],
+    });
+  };
+
+  const handleRemoveMutedSource = (src: string) => {
+    void handleUpdateGuard({
+      mutedSources: guardSettings.mutedSources.filter((s) => s !== src),
+    });
+  };
+
+  const webhookCurlSnippet = `curl -X POST http://127.0.0.1:${mcpInfo?.port ?? settings.mcpPort}/webhook/message \\
+  -H "Authorization: Bearer ${mcpInfo?.token ?? '<YOUR_LOCAL_TOKEN>'}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"source":"微信","sender":"产品群","title":"紧急：线上登录接口超时","body":"请尽快排查网关 504 报错"}'`;
+
+  const handleCopyWebhook = async () => {
+    const ok = await copyToClipboard(webhookCurlSnippet);
+    if (ok) {
+      setCopiedWebhook(true);
+      showToast('POST /webhook/message 接入模板已复制');
+      window.setTimeout(() => setCopiedWebhook(false), 1800);
+    }
+  };
+
+  const handleSaveLlm = async () => {
+    try {
+      await updateSettings({
+        llm: {
+          baseUrl: baseUrl.trim(),
+          defaultModel: defaultModel.trim(),
+          visionModel: visionModel.trim(),
+        },
+      });
+      showToast('模型配置已保存并实时同步');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '未知错误');
+      showToast(`保存模型配置失败：${msg}`, true);
+    }
+  };
+
+  const handleSaveApiKey = async () => {
+    if (!apiKeyInput.trim()) return;
+    try {
+      const saved = await setApiKey(apiKeyInput.trim());
+      setApiKeyInput('');
+      showToast(saved ? 'API Key 已安全加密存入系统钥匙串' : 'API Key 已清除');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '未知错误');
+      showToast(`写入系统钥匙串失败：${msg}`, true);
+    }
+  };
+
+  const handleClearApiKey = async () => {
+    try {
+      await setApiKey('');
+      setApiKeyInput('');
+      showToast('已从系统钥匙串移除 API Key');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '未知错误');
+      showToast(`移除系统钥匙串密钥失败：${msg}`, true);
+    }
+  };
+
+  const handleCopyMcp = async () => {
+    if (!mcpInfo?.configSnippet) return;
+    const ok = await copyToClipboard(mcpInfo.configSnippet);
+    if (ok) {
+      setCopiedMcp(true);
+      showToast('MCP JSON 配置已复制到剪贴板');
+      window.setTimeout(() => setCopiedMcp(false), 1800);
+    }
+  };
+
+  // ============================================================================
+  // Demo Sandbox Triggers
+  // ============================================================================
+
+  const triggerDemoMedia = async (trackIndex = 0) => {
+    const tracks: MediaSnapshot[] = [
+      {
+        appName: 'Spotify',
+        title: 'Midnight Signal',
+        artist: 'Tycho · Ambient Sessions',
+        album: 'Obsidian Horizon',
+        coverBase64: DEMO_COVER_SVG,
+        accentHex: '#38BDF8',
+        isPlaying: true,
+        positionSec: 48,
+        durationSec: 236,
+        lyricLine: 'Quietly floating at the edge of light, every signal stays in place.',
+      },
+      {
+        appName: '网易云音乐',
+        title: '夜航星 (Night Voyager)',
+        artist: '不才 / 三体宇宙原声',
+        album: '我的三体之章北海传',
+        coverBase64: DEMO_COVER_SVG,
+        accentHex: '#F59E0B',
+        isPlaying: true,
+        positionSec: 72,
+        durationSec: 268,
+        lyricLine: '我的梦境，生于深海与星辰之间。',
+      },
+    ];
+    const picked = tracks[trackIndex % tracks.length];
+    setMockMediaState(picked);
+    await emitBridgeEvent(EVENTS.MEDIA_UPDATED, picked);
+    showToast(`已推送模拟曲目：${picked.title}`);
+  };
+
+  const stopDemoMedia = async () => {
+    setMockMediaState(null);
+    await emitBridgeEvent(EVENTS.MEDIA_UPDATED, null);
+    showToast('已停止模拟媒体');
+  };
+
+  const triggerDemoAgentFlow = async () => {
+    if (agentDemoTimerRef.current !== null) {
+      window.clearInterval(agentDemoTimerRef.current);
+      agentDemoTimerRef.current = null;
+    }
+    const taskId = `demo_agent_${Date.now()}`;
+    const steps: Array<Partial<AgentTaskState>> = [
+      {
+        stage: 'thinking',
+        progress: 18,
+        detail: '正在分析 TypeScript 架构契约与依赖图谱...',
+        tokensUsed: 1840,
+      },
+      {
+        stage: 'running_tool',
+        progress: 46,
+        detail: '执行 read_file -> src/stores/island-store.ts',
+        tokensUsed: 4620,
+      },
+      {
+        stage: 'running_tool',
+        progress: 78,
+        detail: '运行 pnpm exec tsc --noEmit 零错误校验...',
+        tokensUsed: 8910,
+      },
+      {
+        stage: 'done',
+        progress: 100,
+        detail: '重构完成，全部模块构建验证通过',
+        tokensUsed: 11420,
+      },
+    ];
+
+    let idx = 0;
+    const pushStep = async () => {
+      const s = steps[idx];
+      const payload: AgentTaskState = {
+        taskId,
+        source: 'claude-code',
+        title: '重构灵动岛五态仲裁引擎',
+        stage: s.stage ?? 'thinking',
+        progress: s.progress,
+        detail: s.detail,
+        tokensUsed: s.tokensUsed,
+        updatedAt: Date.now(),
+      };
+      upsertMockAgentTask(payload);
+      await emitBridgeEvent(EVENTS.AGENT_TASK_UPDATED, payload);
+      idx += 1;
+      if (idx >= steps.length && agentDemoTimerRef.current !== null) {
+        window.clearInterval(agentDemoTimerRef.current);
+        agentDemoTimerRef.current = null;
+      }
+    };
+
+    await pushStep();
+    agentDemoTimerRef.current = window.setInterval(() => {
+      void pushStep();
+    }, 1800);
+    showToast('已推入模拟 Agent 任务流（搭子自动戴上安全帽搬砖）');
+  };
+
+  const triggerDemoApproval = async () => {
+    const now = Date.now();
+    await emitBridgeEvent(EVENTS.AGENT_APPROVAL_REQUESTED, {
+      requestId: `apr_${now}`,
+      taskId: 'demo_agent_critical',
+      source: 'claude-code',
+      risk: 'high',
+      actionTitle: '执行高危清理命令 rm -rf ./dist && git push --force',
+      payloadPreview:
+        'cwd: E:\\ldd\\island-ai\ncommand: rm -rf ./dist && git push --force origin main\nimpact: 将覆盖远端 main 分支最近 3 次提交',
+      timeoutSec: 60,
+      createdAt: now,
+    });
+    showToast('已触发 P0 红色安全审批闸门（支持 Esc 拒绝 / Enter 批准）');
+  };
+
+  const triggerDemoDragWake = async (active: boolean) => {
+    await emitBridgeEvent(EVENTS.DRAG_WAKE, {
+      active,
+      cursorX: active ? 460 : 380,
+    });
+    showToast(active ? '已唤醒 DRAG_MORPH 磁吸吞吐态' : '已退出磁吸吞吐态');
+  };
+
+  const triggerDemoMagicDrop = async () => {
+    if (isTauriRuntime()) {
+      await emitBridgeEvent(EVENTS.NATIVE_DROP, {
+        paths: [],
+        text: '总的来说，我们的跨平台桌面灵动岛产品通过整合AI能力，不仅极大地提升了用户的日常工作效率，而且还实现了非常出色的交互体验，赋能每一个数字工作流。',
+        zone: 'magic',
+        skillId: 'builtin.text.polish',
+      });
+      showToast('已投入真实文本到 Magic Slot（去 AI 味润色）');
+      return;
+    }
+    await emitBridgeEvent(EVENTS.NATIVE_DROP, {
+      paths: ['E:\\Design\\obsidian_watch_macro.png'],
+      zone: 'magic',
+      skillId: 'builtin.image.luxury-prompt',
+    });
+    showToast('已模拟图片投入 Magic Slot（反推高奢提示词）');
+  };
+
+  const triggerDemoShelfDrop = async () => {
+    if (isTauriRuntime()) {
+      await emitBridgeEvent(EVENTS.NATIVE_DROP, {
+        paths: [],
+        text: 'IslandAI v1.0 联调纪要：降噪门卫、自定义 Skill 工坊与今日战报全链路已贯通。',
+        zone: 'shelf',
+      });
+      showToast('已写入真实文本卡片至 AirShelf 暂存架');
+      return;
+    }
+    await emitBridgeEvent(EVENTS.NATIVE_DROP, {
+      paths: ['E:\\Reports\\Q4_AI_Traffic_Insights.csv'],
+      zone: 'shelf',
+    });
+    showToast('已模拟文件收纳至 AirShelf 暂存架');
+  };
+
+  const triggerDemoTeleprompter = async () => {
+    await emitBridgeEvent(EVENTS.TELEPROMPTER_TOGGLE_REQUESTED, {
+      source: 'tray',
+    });
+    showToast('已切换摄像头正下方「防录屏隐形 AI 提词器」');
+  };
+
+  const triggerDemoMeetingPrompt = async () => {
+    if (meetingDemoTimerRef.current !== null) {
+      window.clearTimeout(meetingDemoTimerRef.current);
+      meetingDemoTimerRef.current = null;
+    }
+    const off = { cameraActive: false, micActive: false };
+    const on = { cameraActive: true, micActive: true, activeApp: '腾讯会议' };
+    setMockAvState(off);
+    await emitBridgeEvent(EVENTS.DEVICE_AV_CHANGED, off);
+    meetingDemoTimerRef.current = window.setTimeout(() => {
+      meetingDemoTimerRef.current = null;
+      setMockAvState(on);
+      void emitBridgeEvent(EVENTS.DEVICE_AV_CHANGED, on);
+    }, 60);
+    showToast('已模拟「腾讯会议」开启麦/摄，主岛已浮现隐形提词器建议气泡');
+  };
+
+  const triggerDemoFlow = async () => {
+    await emitBridgeEvent(EVENTS.COMPANION_ACTIVITY, {
+      level: 'flow',
+      continuousActiveMins: 28,
+      hydrateSuggested: false,
+      updatedAt: Date.now(),
+    });
+    showToast('已切换赛博搭子为「心流狂敲键盘 (Flow)」状态');
+  };
+
+  const triggerDemoHydrate = async () => {
+    await emitBridgeEvent(EVENTS.COMPANION_ACTIVITY, {
+      level: 'active',
+      continuousActiveMins: 62,
+      hydrateSuggested: true,
+      updatedAt: Date.now(),
+    });
+    showToast('已触发久坐 62 分钟端水杯提醒（点主岛搭子可打卡喝水）');
+  };
+
+  const triggerDemoPet = async () => {
+    await triggerCompanionPetBroadcast();
+    showToast('已隔空摸头！看看主岛搭子的俏皮冒泡反应');
+  };
+
+  const triggerDemoQuickAsk = async () => {
+    await emitBridgeEvent(EVENTS.QUICK_ASK_TOGGLE_REQUESTED, {
+      source: 'tray',
+      includeClipboard: true,
+    });
+    showToast('已呼出全局 AI 闪念浮窗（自动聚焦，Esc 可关闭）');
+  };
+
+  const triggerDemoSwitchContext = async () => {
+    const presets: ForegroundContext[] = [
+      { appName: 'VS Code', title: 'IslandApp.tsx — island-ai', category: 'code' },
+      { appName: 'Figma', title: 'IslandAI Design System', category: 'design' },
+      { appName: '微信', title: '产品核心群', category: 'chat' },
+      { appName: 'Notion', title: 'Q4 架构评审纪要', category: 'docs' },
+    ];
+    const nextIdx = (demoContextIndex + 1) % presets.length;
+    setDemoContextIndex(nextIdx);
+    const chosen = presets[nextIdx];
+    setMockForegroundContext(chosen);
+    await emitBridgeEvent(EVENTS.CONTEXT_CHANGED, chosen);
+    showToast(`已切换模拟前台上下文：${chosen.appName} (${chosen.category})`);
+  };
+
+  const triggerDemoClipboardColor = async () => {
+    const palette = ['#38BDF8', '#10B981', '#F59E0B', '#F43F5E', '#E4E4E7'];
+    const hex = palette[Math.floor(Math.random() * palette.length)];
+    if (isTauriRuntime()) {
+      const ok = await copyToClipboard(hex);
+      showToast(
+        ok
+          ? `已写入系统剪贴板色值 ${hex}（后端监听将自动识别入库）`
+          : `写入系统剪贴板失败`,
+        !ok,
+      );
+      return;
+    }
+    const item = {
+      id: `clip_demo_${Date.now()}`,
+      kind: 'color' as const,
+      preview: hex,
+      fullText: hex,
+      pinned: false,
+      createdAt: Date.now(),
+    };
+    pushMockClipboardItem(item);
+    await emitBridgeEvent(EVENTS.CLIPBOARD_UPDATED, item);
+    showToast(`已写入新剪贴板色值 ${hex}（展开剪贴板面板可见）`);
+  };
+
+  const triggerDemoFoldedMessages = async () => {
+    const samples = [
+      {
+        source: '微信',
+        sender: '摸鱼拼奶茶群',
+        title: '下午三点瑞幸拼单最后 2 分钟！',
+        body: '生椰拿铁半糖去冰有人一起吗？凑满减免配送费～',
+      },
+      {
+        source: '飞书',
+        sender: '行政通知',
+        title: '本周五下午茶水果清单公示',
+        body: '阳光玫瑰、车厘子与气泡水将于 15:30 放至茶水间。',
+      },
+      {
+        source: '钉钉',
+        sender: '营销活动助手',
+        title: '云厂商双十二算力券限时领',
+        body: '老用户续费立减，点击查看年度账单与积分兑换。',
+      },
+    ];
+    try {
+      for (const sample of samples) {
+        await invokeCommand(COMMANDS.GUARD_INGEST_MESSAGE, sample);
+      }
+      showToast('已投喂 3 条水群杂讯至折叠信箱（主岛空闲态微盾牌可见）');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '投喂失败');
+      showToast(`投喂折叠消息失败：${msg}`, true);
+    }
+  };
+
+  const triggerDemoUrgentGuardAlert = async () => {
+    try {
+      await invokeCommand(COMMANDS.GUARD_INGEST_MESSAGE, {
+        source: '飞书',
+        sender: '老板 · 技术负责人',
+        title: '紧急：线上故障告警 — 支付网关 P0 超时',
+        body: '核心接口错误率飙升至 12%，请立刻查看日志并在群里同步定位进展！',
+      });
+      showToast('已触发 P4 紧急透传横幅（命中关键词：紧急 / 线上故障 / 老板）');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '触发失败');
+      showToast(`触发紧急告警失败：${msg}`, true);
+    }
+  };
+
+  const triggerDemoLowBatteryHud = async () => {
+    await emitBridgeEvent(EVENTS.HUD_TRIGGERED, {
+      kind: 'battery',
+      value: 15,
+      label: '低电量提醒',
+    });
+  };
+
+  const triggerDemoNotify = async () => {
+    await emitBridgeEvent(EVENTS.ISLAND_NOTIFY, {
+      id: `demo_notify_${Date.now()}`,
+      title: 'Agent 已交付新成品',
+      body: 'Q4_洞察摘要.md 已自动收纳至 AirShelf',
+      tone: 'good',
+      createdAt: Date.now(),
+    });
+  };
+
+  const triggerDemoHud = async () => {
+    await emitBridgeEvent(EVENTS.HUD_TRIGGERED, {
+      kind: 'volume',
+      value: 74,
+      label: '扬声器',
+    });
+  };
+
+  const handleResetDemo = async () => {
+    if (agentDemoTimerRef.current !== null) {
+      window.clearInterval(agentDemoTimerRef.current);
+      agentDemoTimerRef.current = null;
+    }
+    if (meetingDemoTimerRef.current !== null) {
+      window.clearTimeout(meetingDemoTimerRef.current);
+      meetingDemoTimerRef.current = null;
+    }
+    setMockMediaState(null);
+    setMockAvState({ cameraActive: false, micActive: false });
+    await triggerDemoResetBroadcast();
+    await emitBridgeEvent(EVENTS.MEDIA_UPDATED, null);
+    await emitBridgeEvent(EVENTS.DRAG_WAKE, { active: false, cursorX: 380 });
+    await emitBridgeEvent(EVENTS.DEVICE_AV_CHANGED, {
+      cameraActive: false,
+      micActive: false,
+    });
+    await emitBridgeEvent(EVENTS.COMPANION_ACTIVITY, {
+      level: 'idle',
+      continuousActiveMins: 0,
+      hydrateSuggested: false,
+      updatedAt: Date.now(),
+    });
+    showToast('已重置全部演示状态（含提词器、告警横幅、番茄钟与白噪音）');
+  };
+
+  const navItems: Array<{
+    id: SettingsSection;
+    label: string;
+    desc: string;
+    icon: typeof LayoutPanelTop;
+  }> = [
+    { id: 'general', label: '常规与快捷键', desc: '位置、歌词与组合键', icon: LayoutPanelTop },
+    { id: 'teleprompter', label: '提词器与搭子', desc: '防录屏提词 & 伴侣', icon: ScrollText },
+    { id: 'calendar', label: '日程与专注', desc: 'ICS 日程 & 入会提醒', icon: CalendarClock },
+    { id: 'studio', label: 'Skill 工坊与战报', desc: '自定义配方 & 算力图', icon: WandSparkles },
+    { id: 'guard', label: '消息降噪门卫', desc: '心流过滤 & Webhook', icon: Shield },
+    { id: 'ai_mcp', label: 'BYOK 与 MCP', desc: '模型密钥 & Agent 桥', icon: KeyRound },
+    { id: 'sandbox', label: '演示沙盒', desc: '全版本一键联调验收', icon: FlaskConical },
+  ];
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[#0B0C0E] text-zinc-100">
+      {/* Left 6-Item Sidebar */}
+      <aside className="flex w-[228px] shrink-0 flex-col justify-between border-r border-white/[0.07] bg-[#090A0C] p-4">
+        <div>
+          <div className="mb-5 flex items-center gap-2.5 px-2">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-zinc-900 ring-1 ring-white/12">
+              <CompanionSprite
+                preset={settings.layout.companionPreset === 'none' ? 'orb' : settings.layout.companionPreset}
+                mood="idle"
+                size="sm"
+              />
+            </div>
+            <div>
+              <h1 className="text-[14px] font-semibold tracking-[-0.015em] text-zinc-50">
+                IslandAI
+              </h1>
+              <p className="font-mono-num text-[10px] text-zinc-500">
+                v1.0.0 · {isTauriRuntime() ? 'Native' : 'Preview'}
+              </p>
+            </div>
+          </div>
+
+          <nav className="space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSection(item.id)}
+                  className={`flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-left transition ${
+                    active
+                      ? 'bg-white/[0.09] text-zinc-50 ring-1 ring-white/[0.09]'
+                      : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-200'
+                  }`}
+                >
+                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-zinc-100' : 'text-zinc-500'}`} />
+                  <div className="min-w-0">
+                    <div className="text-[12.5px] font-medium leading-tight">{item.label}</div>
+                    <div className="mt-0.5 truncate text-[10px] text-zinc-500">{item.desc}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="rounded-xl bg-white/[0.03] px-3 py-2.5 ring-1 ring-white/[0.06]">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-zinc-400">MCP & Webhook</span>
+            <span className="inline-flex items-center gap-1 font-mono-num text-[10.5px] text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              :{mcpInfo?.port ?? settings.mcpPort}
+            </span>
+          </div>
+          <p className="mt-1 text-[10px] leading-relaxed text-zinc-500">
+            仅绑定 127.0.0.1 回环地址，凭随机 Bearer Token 鉴权。
+          </p>
+        </div>
+      </aside>
+
+      {/* Right Content Area */}
+      <main className="island-scroll relative flex-1 overflow-y-auto px-8 py-7">
+        {/* Toast feedback */}
+        {toast && (
+          <div
+            className={`fixed right-6 top-5 z-50 flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12px] font-medium shadow-xl ring-1 ${
+              toast.isError
+                ? 'bg-red-950/95 text-red-100 ring-red-400/35'
+                : 'bg-zinc-900/95 text-zinc-100 ring-white/15'
+            }`}
+          >
+            {toast.isError ? (
+              <AlertCircle className="h-3.5 w-3.5 text-red-400" />
+            ) : (
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
+            )}
+            <span>{toast.msg}</span>
+          </div>
+        )}
+
+        {/* Section 1: General & Hotkeys */}
+        {section === 'general' && (
+          <div className="mx-auto max-w-[620px] space-y-5">
+            <div>
+              <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-zinc-50">
+                常规与快捷键
+              </h2>
+              <p className="mt-1 text-[12.5px] text-zinc-400">
+                调整灵动岛的物理停靠位置、贴底歌词、全屏避让与全局热键，所有改动即时生效。
+              </p>
+            </div>
+
+            <div className="divide-y divide-white/[0.06] rounded-2xl bg-[#121317] ring-1 ring-white/[0.08]">
+              <div className="p-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[13px] font-medium text-zinc-100">顶部悬浮间距</div>
+                    <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                      设为 0px 紧贴屏幕顶部边缘，默认 6px 呈现轻盈悬浮感
+                    </div>
+                  </div>
+                  <span className="font-mono-num rounded-lg bg-white/[0.06] px-2.5 py-1 text-[12px] font-medium text-zinc-100 ring-1 ring-white/[0.08]">
+                    {localTopOffset} px
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={24}
+                  step={1}
+                  value={localTopOffset}
+                  onChange={(e) => handleTopOffsetChange(Number(e.target.value))}
+                  className="mt-3 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/15 accent-zinc-100"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div>
+                  <div className="text-[13px] font-medium text-zinc-100">静默态显示贴底歌词</div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    在灵动岛正下方轻浮展示单行当前歌词，完全不拦截鼠标点击
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.layout.showLyrics}
+                  onChange={(v) => void updateSettings({ layout: { showLyrics: v } })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div>
+                  <div className="text-[13px] font-medium text-zinc-100">全屏游戏 / 视频自动隐藏</div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    检测到全屏影音或游戏时自动隐身，白名单内的 IDE 仍可保留
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.layout.autoHideInFullscreen}
+                  onChange={(v) => void updateSettings({ layout: { autoHideInFullscreen: v } })}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div>
+                  <div className="text-[13px] font-medium text-zinc-100">登录系统时自动启动</div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    静默常驻顶部与系统托盘，开机即用
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.launchAtStartup}
+                  onChange={(v) => void handleToggleAutostart(v)}
+                />
+              </div>
+
+              <div className="p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-zinc-100">全屏白名单</div>
+                    <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                      逗号分隔的进程名，命中时即使全屏也不隐藏灵动岛
+                    </div>
+                  </div>
+                  <span className="font-mono-num shrink-0 text-[10.5px] text-zinc-500">
+                    {settings.layout.fullscreenWhitelist.length} 项
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={fullscreenWhitelistInput}
+                  onChange={(e) => setFullscreenWhitelistInput(e.target.value)}
+                  onBlur={commitFullscreenWhitelist}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur();
+                  }}
+                  placeholder="Code.exe, Cursor.exe, WindowsTerminal.exe"
+                  className="mt-3 w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div className="flex items-start gap-2.5">
+                  <EyeOff className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
+                  <div>
+                    <div className="text-[13px] font-medium text-zinc-100">
+                      防录屏 / 防共享屏幕隐身保护
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                      调用系统级窗口防捕获标记，会议共享屏幕时他人不可见灵动岛
+                    </div>
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.teleprompter.excludeFromCapture}
+                  onChange={(v) => void handleToggleCaptureExcluded(v)}
+                />
+              </div>
+            </div>
+
+            {/* Global Hotkeys Card */}
+            <div className="space-y-4 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Keyboard className="h-4 w-4 text-zinc-300" />
+                  <span className="text-[13.5px] font-semibold text-zinc-100">
+                    全局快捷键
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveShortcuts()}
+                  className="cursor-pointer rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                >
+                  应用快捷键
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-[11.5px] font-medium text-zinc-400">
+                    全局 AI 闪念入口
+                  </label>
+                  <input
+                    type="text"
+                    value={quickAskShortcutInput}
+                    onChange={(e) => setQuickAskShortcutInput(e.target.value)}
+                    placeholder="Alt+Shift+Space"
+                    className="w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[11.5px] font-medium text-zinc-400">
+                    防录屏隐形提词器开关
+                  </label>
+                  <input
+                    type="text"
+                    value={teleprompterShortcutInput}
+                    onChange={(e) => setTeleprompterShortcutInput(e.target.value)}
+                    placeholder="Alt+Shift+T"
+                    className="w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-zinc-500">
+                支持标准 Tauri 组合键格式（如 Alt+Shift+Space、Ctrl+Alt+T）。若与其他软件冲突会自动提示并保留原绑定。
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Section 2: Stealth AI Teleprompter & Cyber Companion */}
+        {section === 'teleprompter' && (
+          <div className="mx-auto max-w-[620px] space-y-6">
+            <div>
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-zinc-50">
+                  隐形提词器 & 赛博打工搭子
+                </h2>
+                <span className="font-mono-num rounded-lg bg-white/[0.06] px-2.5 py-1 text-[11px] text-zinc-300 ring-1 ring-white/[0.08]">
+                  提词快捷键：{settings.teleprompterShortcut || 'Alt+Shift+T'}
+                </span>
+              </div>
+              <p className="mt-1 text-[12.5px] text-zinc-400">
+                摄像头正下方防录屏隐形口播/面试助攻，以及随工作状态实时联动的桌面伴侣精灵。
+              </p>
+            </div>
+
+            <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-[13.5px] font-semibold text-zinc-100">赛博打工搭子形象</h3>
+                  <p className="mt-0.5 text-[11.5px] text-zinc-400">
+                    实时联动听歌节拍、Agent 搬砖、心流打字、久坐喝水与摸头彩蛋
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                  <span className="font-mono-num rounded-full bg-white/[0.05] px-2.5 py-0.5 ring-1 ring-white/[0.07]">
+                    本次连续用机 {continuousActiveMins} min
+                  </span>
+                  {hydrateSuggested && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void acknowledgeHydrate();
+                        showToast('已打卡喝水，重新开始久坐计时');
+                      }}
+                      className="flex cursor-pointer items-center gap-1 rounded-full bg-sky-500/20 px-2.5 py-0.5 text-[11px] font-medium text-sky-200 ring-1 ring-sky-400/35 hover:bg-sky-500/30"
+                    >
+                      <Droplets className="h-3 w-3" />
+                      <span>重置喝水</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                {COMPANION_PRESETS.map((item) => {
+                  const active = settings.layout.companionPreset === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        void updateSettings({ layout: { companionPreset: item.id } });
+                        showToast(`已切换搭子为「${item.label}」`);
+                      }}
+                      className={`flex cursor-pointer items-center gap-3 rounded-2xl p-3.5 text-left transition ${
+                        active
+                          ? 'bg-white/[0.1] ring-1 ring-white/30'
+                          : 'bg-black/35 ring-1 ring-white/[0.07] hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-zinc-950 ring-1 ring-white/10">
+                        {item.id === 'none' ? (
+                          <span className="h-2.5 w-2.5 rounded-full bg-zinc-400 animate-idle-breathe" />
+                        ) : (
+                          <CompanionSprite
+                            preset={item.id}
+                            mood={active ? 'happy' : 'idle'}
+                            size="lg"
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-[12.5px] font-semibold text-zinc-100">
+                            {item.label}
+                          </span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />}
+                        </div>
+                        <p className="mt-0.5 text-[10.5px] leading-snug text-zinc-400">
+                          {item.desc}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="divide-y divide-white/[0.06] rounded-2xl bg-[#121317] ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div>
+                  <div className="text-[13px] font-medium text-zinc-100">
+                    开启提词器时强制防录屏隐身
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    腾讯会议 / Zoom / 飞书共享屏幕及 OBS 录屏画面完全不可见提词器
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.teleprompter.excludeFromCapture}
+                  onChange={(v) => void handleToggleCaptureExcluded(v)}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div>
+                  <div className="text-[13px] font-medium text-zinc-100">
+                    会议麦 / 摄激活自动轻提醒
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    检测到摄像头或麦克风开启时，岛底柔和弹出 6 秒建议气泡一键呼出
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.teleprompter.autoPromptOnMeeting}
+                  onChange={(v) =>
+                    void updateSettings({ teleprompter: { autoPromptOnMeeting: v } })
+                  }
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-4 p-4">
+                <div>
+                  <div className="flex items-center justify-between text-[11.5px]">
+                    <span className="text-zinc-300">提词字号</span>
+                    <span className="font-mono-num text-zinc-100">{localFontSize} px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={14}
+                    max={26}
+                    step={1}
+                    value={localFontSize}
+                    onChange={(e) => handleFontSizeChange(Number(e.target.value))}
+                    className="mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/15 accent-zinc-100"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-[11.5px]">
+                    <span className="text-zinc-300">背景不透明度</span>
+                    <span className="font-mono-num text-zinc-100">
+                      {Math.round(localOpacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.55}
+                    max={0.95}
+                    step={0.05}
+                    value={localOpacity}
+                    onChange={(e) => handleOpacityChange(Number(e.target.value))}
+                    className="mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/15 accent-zinc-100"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-[11.5px]">
+                    <span className="text-zinc-300">默认滚速</span>
+                    <span className="font-mono-num text-zinc-100">{localSpeed.toFixed(1)}×</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={2.5}
+                    step={0.1}
+                    value={localSpeed}
+                    onChange={(e) => handleSpeedChange(Number(e.target.value))}
+                    className="mt-2 h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/15 accent-zinc-100"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-[13.5px] font-semibold text-zinc-100">
+                    默认口播稿件 & AI 助攻背景知识库
+                  </h3>
+                  <p className="mt-0.5 text-[11.5px] text-zinc-400">
+                    保存后立即持久化到本地并实时同步到主岛隐形提词器
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingScript}
+                  onClick={() => void handleSaveTeleprompterScript()}
+                  className="cursor-pointer rounded-xl bg-zinc-100 px-3.5 py-1.5 text-[12px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                >
+                  保存稿件
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11.5px] font-medium text-zinc-400">演讲 / 口播脚本</label>
+                <textarea
+                  rows={5}
+                  value={scriptDraft}
+                  onChange={(e) => setScriptDraft(e.target.value)}
+                  className="island-scroll w-full resize-none rounded-xl bg-black/50 p-3 text-[12.5px] leading-relaxed text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11.5px] font-medium text-zinc-400">
+                  面试 / 会议背景资料（供 AI 实时助攻参考）
+                </label>
+                <textarea
+                  rows={2}
+                  value={notesDraft}
+                  onChange={(e) => setNotesDraft(e.target.value)}
+                  className="island-scroll w-full resize-none rounded-xl bg-black/50 p-3 text-[12px] leading-relaxed text-zinc-200 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Section: ICS Calendar & Focus */}
+        {section === 'calendar' && (
+          <div className="mx-auto max-w-[620px] space-y-5">
+            <div>
+              <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-zinc-50">
+                日程与专注
+              </h2>
+              <p className="mt-1 text-[12.5px] text-zinc-400">
+                订阅 ICS 日程；临近 10 分钟的会议会在灵岛卫星与展开态顶部自动提醒，一键入会。
+              </p>
+            </div>
+
+            <div className="space-y-4 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-[13px] font-medium text-zinc-100">启用 ICS 日程</div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    开启后按刷新间隔拉取下一场日程
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={calendarDraft.enabled}
+                  onChange={(v) => setCalendarDraft({ ...calendarDraft, enabled: v })}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11.5px] font-medium text-zinc-300">ICS 订阅地址</label>
+                <input
+                  type="url"
+                  value={calendarDraft.icsUrl}
+                  onChange={(e) =>
+                    setCalendarDraft({ ...calendarDraft, icsUrl: e.target.value })
+                  }
+                  placeholder="https://example.com/calendar.ics 或 webcal://..."
+                  className="w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-[11.5px] font-medium text-zinc-300">
+                    刷新间隔（分钟，5-120）
+                  </label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={120}
+                    step={1}
+                    value={calendarDraft.refreshMinutes}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      if (!Number.isFinite(raw)) return;
+                      setCalendarDraft({
+                        ...calendarDraft,
+                        refreshMinutes: Math.min(120, Math.max(5, Math.round(raw))),
+                      });
+                    }}
+                    className="w-24 rounded-xl bg-black/50 px-3 py-2 text-center font-mono-num text-[12.5px] text-zinc-100 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      calendarLoading ||
+                      !calendarDraft.enabled ||
+                      !calendarDraft.icsUrl.trim()
+                    }
+                    onClick={() =>
+                      void useCalendarStore.getState().refresh().catch(() => {})
+                    }
+                    className="cursor-pointer rounded-xl bg-white/[0.08] px-3.5 py-2 text-[12px] font-medium text-zinc-200 ring-1 ring-white/10 transition hover:bg-white/[0.14] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {calendarLoading ? '刷新中…' : '立即刷新'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSaveCalendar()}
+                    className="cursor-pointer rounded-xl bg-zinc-100 px-4 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                  >
+                    保存并刷新
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CalendarClock className="h-4 w-4 text-sky-300" />
+                  <span className="text-[13.5px] font-semibold text-zinc-100">下一场日程</span>
+                </div>
+                {calendarLoading && (
+                  <span className="font-mono-num text-[10.5px] text-zinc-500">刷新中…</span>
+                )}
+              </div>
+
+              {calendarError && (
+                <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-200 ring-1 ring-amber-400/25">
+                  日历刷新失败：{calendarError}
+                </p>
+              )}
+
+              {calendarEvent ? (
+                <div className="space-y-2">
+                  <div className="text-[13px] font-semibold text-zinc-100">
+                    {calendarEvent.title}
+                  </div>
+                  <div className="font-mono-num text-[11.5px] text-sky-200/90">
+                    {formatMeetingWhen(calendarEvent, calendarNow)}
+                  </div>
+                  {calendarEvent.location && (
+                    <div className="text-[11.5px] text-zinc-400">
+                      地点：{calendarEvent.location}
+                    </div>
+                  )}
+                  {calendarEvent.joinUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void useCalendarStore
+                          .getState()
+                          .openJoin(calendarEvent.joinUrl as string)
+                      }
+                      className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-sky-500/15 px-3 py-1.5 text-[11.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
+                    >
+                      入会
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <p className="text-[11.5px] leading-relaxed text-zinc-500">
+                  暂无即将开始的日程。启用并填写 ICS 地址后，点击「保存并刷新」即可拉取。
+                </p>
+              )}
+            </div>
+
+            <p className="px-1 text-[10.5px] leading-relaxed text-zinc-500">
+              当前按本机时区解析 ICS；暂不支持 EXDATE/跨时区 TZID 与月度重复
+            </p>
+          </div>
+        )}
+
+        {/* Section 3: M14 Skill Workshop & Daily Compute Report */}
+        {section === 'studio' && (
+          <div className="mx-auto max-w-[640px] space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-zinc-50">
+                  Skill 配方工坊 & 今日战报
+                </h2>
+                <p className="mt-1 text-[12.5px] text-zinc-400">
+                  零代码共创魔法管道、一键 `.island` 口令裂变分享与 2x 高清小红书战报导出。
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1 rounded-xl bg-white/[0.05] p-1 ring-1 ring-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setStudioSubTab('skills')}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition ${
+                    studioSubTab === 'skills'
+                      ? 'bg-zinc-100 text-zinc-950'
+                      : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <WandSparkles className="h-3.5 w-3.5" />
+                  <span>Skill 配方工坊</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStudioSubTab('report')}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-medium transition ${
+                    studioSubTab === 'report'
+                      ? 'bg-zinc-100 text-zinc-950'
+                      : 'text-zinc-400 hover:text-zinc-100'
+                  }`}
+                >
+                  <BarChart3 className="h-3.5 w-3.5" />
+                  <span>今日算力战报</span>
+                </button>
+              </div>
+            </div>
+
+            {studioSubTab === 'skills' ? (
+              <SkillStudioTab onToast={showToast} />
+            ) : (
+              <DailyReportCard onToast={showToast} />
+            )}
+          </div>
+        )}
+
+        {/* Section 4: M13 AI Notification Guard */}
+        {section === 'guard' && (
+          <div className="mx-auto max-w-[620px] space-y-5">
+            <div>
+              <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-zinc-50">
+                AI 消息降噪门卫
+              </h2>
+              <p className="mt-1 text-[12.5px] text-zinc-400">
+                开启心流勿扰后，普通水群与营销消息自动归档至「折叠信箱」；命中紧急关键词时以 P4 琥珀横幅无焦点透传提醒。
+              </p>
+            </div>
+
+            {/* Guard Master Switch */}
+            <div className="flex items-center justify-between gap-4 rounded-2xl bg-[#121317] p-4 ring-1 ring-white/[0.08]">
+              <div className="flex items-start gap-2.5">
+                <Shield className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <div>
+                  <div className="text-[13px] font-semibold text-zinc-100">启用心流消息降噪门卫</div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    开启时仅高优关键词消息触发顶部 P4 紧急横幅，其余静默折叠待 AI 一句话总结
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={guardSettings.enabled}
+                onChange={(v) => void handleUpdateGuard({ enabled: v })}
+              />
+            </div>
+
+            {/* Auto Summary Threshold */}
+            <div className="flex items-center justify-between gap-4 rounded-2xl bg-[#121317] p-4 ring-1 ring-white/[0.08]">
+              <div>
+                <div className="text-[13px] font-semibold text-zinc-100">自动总结阈值</div>
+                <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                  未读折叠消息积压达到该数量时，信箱内浮出「建议 AI 总结」脉冲提示（1-50，不会自动调用）
+                </div>
+              </div>
+              <input
+                type="number"
+                min={1}
+                max={50}
+                step={1}
+                value={autoSummarizeInput}
+                onChange={(e) => setAutoSummarizeInput(e.target.value)}
+                onBlur={commitAutoSummarizeCount}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitAutoSummarizeCount();
+                }}
+                className="w-20 shrink-0 rounded-xl bg-black/50 px-3 py-2 text-center font-mono-num text-[12.5px] text-zinc-100 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+              />
+            </div>
+
+            {/* Urgent Keywords Tag Manager */}
+            <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div>
+                <h3 className="text-[13.5px] font-semibold text-zinc-100">紧急透传关键词</h3>
+                <p className="mt-0.5 text-[11.5px] text-zinc-400">
+                  消息标题、正文或发送人命中任意关键词时立即弹出 P4 琥珀紧急横幅
+                </p>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {guardSettings.urgentKeywords.map((kw) => (
+                  <span
+                    key={kw}
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-1 text-[11.5px] font-medium text-amber-200 ring-1 ring-amber-400/30"
+                  >
+                    <span>{kw}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveUrgentKeyword(kw)}
+                      className="cursor-pointer rounded-full text-amber-300/70 hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={keywordInput}
+                  onChange={(e) => setKeywordInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleAddUrgentKeyword();
+                  }}
+                  placeholder="输入高优关键词（如：线上报警、总监名字），回车添加..."
+                  className="flex-1 rounded-xl bg-black/50 px-3 py-2 text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddUrgentKeyword}
+                  className="flex cursor-pointer items-center gap-1 rounded-xl bg-white/[0.1] px-3.5 py-2 text-[12px] font-medium text-zinc-100 ring-1 ring-white/10 hover:bg-white/[0.16]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>添加</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Muted Sources Tag Manager */}
+            <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div>
+                <h3 className="text-[13.5px] font-semibold text-zinc-100">强制静音来源</h3>
+                <p className="mt-0.5 text-[11.5px] text-zinc-400">
+                  来自以下应用/通道的消息无论内容如何均强制折叠进信箱，绝不打断心流
+                </p>
+              </div>
+
+              {guardSettings.mutedSources.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {guardSettings.mutedSources.map((src) => (
+                    <span
+                      key={src}
+                      className="inline-flex items-center gap-1 rounded-full bg-white/[0.07] px-2.5 py-1 text-[11.5px] text-zinc-200 ring-1 ring-white/12"
+                    >
+                      <span>{src}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMutedSource(src)}
+                        className="cursor-pointer rounded-full text-zinc-400 hover:text-white"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={mutedSourceInput}
+                  onChange={(e) => setMutedSourceInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleAddMutedSource();
+                  }}
+                  placeholder="输入来源名称（如：广告推送、营销短信），回车添加..."
+                  className="flex-1 rounded-xl bg-black/50 px-3 py-2 text-[12px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddMutedSource}
+                  className="flex cursor-pointer items-center gap-1 rounded-xl bg-white/[0.08] px-3.5 py-2 text-[12px] font-medium text-zinc-200 ring-1 ring-white/10 hover:bg-white/[0.15]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>添加静音源</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Local Webhook Integration Card */}
+            <div className="overflow-hidden rounded-2xl bg-[#0D0E12] ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-2.5">
+                <div>
+                  <div className="text-[12.5px] font-semibold text-zinc-100">
+                    POST /webhook/message 外部消息接入
+                  </div>
+                  <div className="text-[10.5px] text-zinc-500">
+                    可供 n8n / Dify / 企微机器人 / 个人脚本直接向门卫投递消息
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyWebhook()}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 hover:bg-white"
+                >
+                  {copiedWebhook ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>复制 curl 模板</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="island-scroll overflow-x-auto p-4 font-mono-num text-[11px] leading-relaxed text-zinc-300">
+                {webhookCurlSnippet}
+              </pre>
+            </div>
+          </div>
+        )}
+
+        {/* Section 5: BYOK AI Model & MCP Ecosystem */}
+        {section === 'ai_mcp' && (
+          <div className="mx-auto max-w-[620px] space-y-6">
+            <div>
+              <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-zinc-50">
+                BYOK AI 模型 & MCP 生态接入
+              </h2>
+              <p className="mt-1 text-[12.5px] text-zinc-400">
+                统一管理 OpenAI-Compatible 模型密钥（系统钥匙串加密托管）与本地 MCP Server 接入配置。
+              </p>
+            </div>
+
+            {/* Quick Presets */}
+            <div className="grid grid-cols-3 gap-2.5">
+              {LLM_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setBaseUrl(preset.baseUrl);
+                    setDefaultModel(preset.defaultModel);
+                    setVisionModel(preset.visionModel);
+                    showToast(`已填入 ${preset.label} 预设参数，点击下方保存生效`);
+                  }}
+                  className="flex cursor-pointer flex-col items-start rounded-2xl bg-[#121317] p-3.5 text-left ring-1 ring-white/[0.08] transition hover:bg-white/[0.06] hover:ring-white/18"
+                >
+                  <span className="text-[13px] font-semibold text-zinc-100">{preset.label}</span>
+                  <span className="mt-1 text-[11px] text-zinc-400">{preset.hint}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Endpoint & Models Form */}
+            <div className="space-y-4 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="space-y-1.5">
+                <label className="text-[12px] font-medium text-zinc-300">API Base URL</label>
+                <input
+                  type="text"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="https://api.openai.com/v1"
+                  className="w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12.5px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-[12px] font-medium text-zinc-300">默认文本模型</label>
+                  <input
+                    type="text"
+                    value={defaultModel}
+                    onChange={(e) => setDefaultModel(e.target.value)}
+                    placeholder="deepseek-chat"
+                    className="w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12.5px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-[12px] font-medium text-zinc-300">
+                    默认视觉模型 (Vision)
+                  </label>
+                  <input
+                    type="text"
+                    value={visionModel}
+                    onChange={(e) => setVisionModel(e.target.value)}
+                    placeholder="gpt-4o"
+                    className="w-full rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12.5px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleSaveLlm()}
+                  className="cursor-pointer rounded-xl bg-zinc-100 px-4 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-white active:scale-97 disabled:opacity-50"
+                >
+                  保存模型配置
+                </button>
+              </div>
+            </div>
+
+            {/* Keyring API Key Card */}
+            <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Lock className="h-4 w-4 text-zinc-300" />
+                  <span className="text-[13px] font-semibold text-zinc-100">
+                    API Key（系统钥匙串加密托管）
+                  </span>
+                </div>
+
+                {settings.llm.hasApiKey ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-400/30">
+                    <Check className="h-3 w-3" />
+                    已安全存入系统钥匙串
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-white/[0.06] px-2.5 py-0.5 text-[11px] text-zinc-400 ring-1 ring-white/[0.08]">
+                    尚未配置密钥
+                  </span>
+                )}
+              </div>
+
+              <p className="text-[11.5px] leading-relaxed text-zinc-400">
+                密钥仅写入 Windows Credential Manager / macOS Keychain，配置文件中绝不保存明文，也不支持明文回显。
+              </p>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder={
+                    settings.llm.hasApiKey
+                      ? '输入新 Key 以覆盖当前钥匙串凭证...'
+                      : 'sk-...'
+                  }
+                  className="flex-1 rounded-xl bg-black/50 px-3 py-2 font-mono-num text-[12.5px] text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                />
+                <button
+                  type="button"
+                  disabled={saving || !apiKeyInput.trim()}
+                  onClick={() => void handleSaveApiKey()}
+                  className="cursor-pointer rounded-xl bg-white/[0.12] px-4 py-2 text-[12px] font-medium text-zinc-100 ring-1 ring-white/12 transition hover:bg-white/[0.18] disabled:opacity-40"
+                >
+                  加密保存
+                </button>
+                {settings.llm.hasApiKey && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleClearApiKey()}
+                    className="cursor-pointer rounded-xl px-3 py-2 text-[12px] text-zinc-400 transition hover:bg-red-500/15 hover:text-red-300"
+                  >
+                    清除
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Local MCP Server Card */}
+            <div className="space-y-3 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="text-[13.5px] font-semibold text-zinc-100">
+                      本地 MCP Server（Claude Code / Cursor 桥接）
+                    </span>
+                  </div>
+                  <div className="font-mono-num text-[11px] text-zinc-400">
+                    {mcpInfo?.endpointUrl ?? `http://127.0.0.1:${mcpInfo?.port ?? settings.mcpPort}/mcp`}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCopyMcp()}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-3.5 py-2 text-[12px] font-semibold text-zinc-950 transition hover:bg-white active:scale-97"
+                >
+                  {copiedMcp ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      <span>已复制 JSON</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>一键复制 MCP 配置</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <pre className="island-scroll max-h-[160px] overflow-auto rounded-xl bg-black/60 p-3 font-mono-num text-[11px] leading-relaxed text-zinc-200 ring-1 ring-white/[0.07]">
+                {mcpInfo?.configSnippet ?? '正在加载本机 MCP 连接信息...'}
+              </pre>
+
+              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                {[
+                  ['island_report_status', '实时推送进度与 Token'],
+                  ['island_request_approval', '弹出 P0 红色审批闸门'],
+                  ['island_deliver_artifact', '成品自动投递 AirShelf'],
+                  ['island_notify', '推送 3 秒轻量气泡提示'],
+                ].map(([tool, desc]) => (
+                  <div
+                    key={tool}
+                    className="flex flex-col rounded-xl bg-white/[0.03] px-3 py-2"
+                  >
+                    <code className="font-mono-num text-[10.5px] font-medium text-sky-300">
+                      {tool}
+                    </code>
+                    <span className="mt-0.5 text-[10.5px] text-zinc-400">{desc}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Section 6: Demo & Integration Sandbox */}
+        {section === 'sandbox' && (
+          <div className="mx-auto max-w-[620px] space-y-5">
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="text-[18px] font-semibold tracking-[-0.02em] text-zinc-50">
+                  演示与联调沙盒
+                </h2>
+                <p className="mt-1 text-[12.5px] text-zinc-400">
+                  一键向主灵动岛注入真实 IPC 事件，完整验收 v0.1~v1.0 全部 14 大模块与五态仲裁体验。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleResetDemo()}
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-white/[0.07] px-3 py-1.5 text-[11.5px] font-medium text-zinc-200 ring-1 ring-white/10 transition hover:bg-white/[0.13]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>重置状态</span>
+              </button>
+            </div>
+
+            {/* v1.0 Notification Guard Demos */}
+            <div className="rounded-2xl bg-[#16130E] p-4 ring-1 ring-amber-400/25">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-50">
+                  <Shield className="h-4 w-4 text-amber-300" />
+                  <span>v1.0 AI 消息降噪门卫演示（M13）</span>
+                </div>
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200">
+                  P4 紧急横幅 · 折叠信箱
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoFoldedMessages()}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.09] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.16]"
+                >
+                  <Inbox className="h-3.5 w-3.5 text-sky-300" />
+                  <span>投喂 3 条水群折叠消息</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoUrgentGuardAlert()}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-amber-300"
+                >
+                  <ShieldAlert className="h-3.5 w-3.5" />
+                  <span>触发 1 条紧急透传告警（老板/故障）</span>
+                </button>
+              </div>
+            </div>
+
+            {/* v0.5 Killer Feature Demos */}
+            <div className="rounded-2xl bg-[#111518] p-4 ring-1 ring-emerald-400/20">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-50">
+                  <ScrollText className="h-4 w-4 text-emerald-400" />
+                  <span>v0.5 王炸体验演示（隐形提词器 & 赛博打工搭子）</span>
+                </div>
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                  M06 · M07
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoTeleprompter()}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white"
+                >
+                  <ScrollText className="h-3.5 w-3.5" />
+                  <span>打开防录屏隐形提词器</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoMeetingPrompt()}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-500/15 px-3 py-2 text-[11.5px] font-medium text-emerald-200 ring-1 ring-emerald-400/30 transition hover:bg-emerald-500/25"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                  <span>模拟视频会议自动弹窗</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoFlow()}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.14]"
+                >
+                  <Flame className="h-3.5 w-3.5 text-amber-300" />
+                  <span>模拟心流狂敲键盘 (Flow)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoHydrate()}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-500/15 px-3 py-2 text-[11.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
+                >
+                  <Droplets className="h-3.5 w-3.5 text-sky-300" />
+                  <span>模拟久坐端水杯提醒 (Hydrate)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoPet()}
+                  className="col-span-2 flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.06] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/[0.09] transition hover:bg-white/[0.12]"
+                >
+                  <Heart className="h-3.5 w-3.5 text-rose-300" />
+                  <span>摸头彩蛋互动（触发开心表情与俏皮冒泡）</span>
+                </button>
+              </div>
+            </div>
+
+            {/* v0.5 Final Suite Demos (M08-M12) */}
+            <div className="rounded-2xl bg-[#111319] p-4 ring-1 ring-sky-400/20">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-50">
+                  <Sparkles className="h-4 w-4 text-sky-300" />
+                  <span>v0.5 全家桶联动演示（AI 闪念 / 上下文 / HUD / 剪贴板）</span>
+                </div>
+                <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-300">
+                  M08 · M12
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoQuickAsk()}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-2 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>呼出全局 AI 闪念</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoSwitchContext()}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-sky-500/15 px-3 py-2 text-[11.5px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  <span>切换前台上下文 (Coding/设计/微信)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoClipboardColor()}
+                  className="flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white/[0.08] px-3 py-2 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.14]"
+                >
+                  <Clipboard className="h-3.5 w-3.5 text-amber-300" />
+                  <span>模拟写入新剪贴板色值</span>
+                </button>
+
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void triggerDemoHud()}
+                    className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-white/[0.07] px-2 py-2 text-[11px] font-medium text-zinc-200 ring-1 ring-white/[0.08] hover:bg-white/[0.14]"
+                  >
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span>音量 HUD</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void triggerDemoLowBatteryHud()}
+                    className="flex flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl bg-red-500/15 px-2 py-2 text-[11px] font-medium text-red-200 ring-1 ring-red-400/25 hover:bg-red-500/25"
+                  >
+                    <BatteryLow className="h-3.5 w-3.5" />
+                    <span>低电量 HUD</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              {/* Media Demo */}
+              <div className="flex flex-col justify-between rounded-2xl bg-[#121317] p-4 ring-1 ring-white/[0.08]">
+                <div>
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-100">
+                    <Disc3 className="h-4 w-4 text-sky-400" />
+                    <span>系统媒体 + 贴底歌词</span>
+                  </div>
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-zinc-400">
+                    模拟 Spotify / 网易云播放状态、动态 4 柱频谱与搭子戴耳机摇摆。
+                  </p>
+                </div>
+                <div className="mt-4 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void triggerDemoMedia(0)}
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-zinc-100 px-2.5 py-1.5 text-[11px] font-semibold text-zinc-950 hover:bg-white"
+                  >
+                    <Play className="h-3 w-3 fill-current" />
+                    播放曲目 A
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void triggerDemoMedia(1)}
+                    className="cursor-pointer rounded-lg bg-white/[0.08] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.14]"
+                  >
+                    切到曲目 B
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void stopDemoMedia()}
+                    className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1.5 text-[11px] text-zinc-400 hover:bg-white/[0.08] hover:text-zinc-200"
+                  >
+                    <Square className="h-2.5 w-2.5 fill-current" />
+                    停止
+                  </button>
+                </div>
+              </div>
+
+              {/* Agent Radar & Split Demo */}
+              <div className="flex flex-col justify-between rounded-2xl bg-[#121317] p-4 ring-1 ring-white/[0.08]">
+                <div>
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-100">
+                    <Cpu className="h-4 w-4 text-amber-300" />
+                    <span>Agent 雷达 & 分体副岛</span>
+                  </div>
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-zinc-400">
+                    推入 Claude Code 渐进任务流；搭子自动戴安全帽敲键盘，听歌时分裂副岛。
+                  </p>
+                </div>
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    onClick={() => void triggerDemoAgentFlow()}
+                    className="w-full cursor-pointer rounded-lg bg-white/[0.1] px-3 py-1.5 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/10 transition hover:bg-white/[0.16]"
+                  >
+                    推入 Agent 实时任务流
+                  </button>
+                </div>
+              </div>
+
+              {/* P0 Approval Modal Demo */}
+              <div className="flex flex-col justify-between rounded-2xl bg-[#171113] p-4 ring-1 ring-red-500/25">
+                <div>
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-red-200">
+                    <ShieldAlert className="h-4 w-4 text-red-400" />
+                    <span>P0 高危 MCP 审批闸门</span>
+                  </div>
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-zinc-400">
+                    最高优先级立刻抢占灵动岛，展示红色呼吸光晕与 Esc / Enter 决策闸门。
+                  </p>
+                </div>
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    onClick={() => void triggerDemoApproval()}
+                    className="w-full cursor-pointer rounded-lg bg-red-500/90 px-3 py-1.5 text-[11.5px] font-semibold text-white transition hover:bg-red-500"
+                  >
+                    触发高危删除审批弹窗
+                  </button>
+                </div>
+              </div>
+
+              {/* Drag Morph & Magic Slot Demo */}
+              <div className="flex flex-col justify-between rounded-2xl bg-[#121317] p-4 ring-1 ring-white/[0.08]">
+                <div>
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-100">
+                    <Sparkles className="h-4 w-4 text-sky-300" />
+                    <span>磁吸吞吐 & Magic Slot</span>
+                  </div>
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-zinc-400">
+                    模拟拖拽文件靠近顶部张开双区，或直接投入素材触发流式 AI 吐卡。
+                  </p>
+                </div>
+                <div className="mt-4 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void triggerDemoDragWake(true)}
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-white/[0.1] px-2.5 py-1.5 text-[11px] font-medium text-zinc-100 hover:bg-white/[0.16]"
+                  >
+                    <Upload className="h-3 w-3" />
+                    唤醒磁吸区
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void triggerDemoMagicDrop()}
+                    className="cursor-pointer rounded-lg bg-sky-400/20 px-2.5 py-1.5 text-[11px] font-medium text-sky-200 ring-1 ring-sky-400/30 hover:bg-sky-400/30"
+                  >
+                    跑 AI 魔法槽
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void triggerDemoShelfDrop()}
+                    className="cursor-pointer rounded-lg bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-zinc-300 hover:bg-white/[0.12]"
+                  >
+                    入暂存架
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between rounded-2xl bg-[#121317] px-4 py-3 ring-1 ring-white/[0.08]">
+              <span className="text-[12px] text-zinc-300">瞬态胶囊验证（自动消退）</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void triggerDemoNotify()}
+                  className="cursor-pointer rounded-lg bg-white/[0.07] px-3 py-1.5 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.13]"
+                >
+                  推送 3s 通知气泡
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

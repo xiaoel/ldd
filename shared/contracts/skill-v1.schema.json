@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://island-ai.local/schemas/skill-v1.json",
+  "title": "IslandAI Skill Recipe (.island) v1",
+  "description": "Schema for IslandAI Magic Slot Skill manifests (.island JSON recipes). Plaintext secrets such as API keys are strictly forbidden.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "version",
+    "name",
+    "icon",
+    "description",
+    "acceptMime",
+    "executor",
+    "output"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "format": "uri",
+      "default": "https://island-ai.local/schemas/skill-v1.json"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*$",
+      "minLength": 3,
+      "maxLength": 128,
+      "description": "Globally unique dot/hyphen-separated skill identifier, e.g. builtin.image.luxury-prompt"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?$",
+      "description": "Semantic version string (SemVer)"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "description": "Short display title shown inside the Magic Slot bubble"
+    },
+    "icon": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Lucide icon name (kebab-case), e.g. sparkles, scan-text, languages"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "description": "Human-readable description of what the skill does"
+    },
+    "acceptMime": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^([a-z0-9.+-]+|\\*)/([a-z0-9.+-]+|\\*)$"
+      },
+      "description": "Accepted MIME types or wildcard patterns, e.g. image/png, image/*, text/plain"
+    },
+    "executor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": ["llm_text", "llm_vision", "local_transform"],
+          "description": "Execution backend type. Arbitrary shell execution is disallowed in v1 recipes."
+        },
+        "modelTier": {
+          "type": "string",
+          "enum": ["fast", "default", "vision_default", "reasoning"],
+          "default": "default"
+        },
+        "modelOverride": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "systemPrompt": {
+          "type": "string",
+          "maxLength": 16000
+        },
+        "userPromptTemplate": {
+          "type": "string",
+          "maxLength": 16000
+        },
+        "transformId": {
+          "type": "string",
+          "pattern": "^[a-z0-9_.-]+$",
+          "maxLength": 64,
+          "description": "Built-in safe local transform identifier when type is local_transform"
+        },
+        "temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "type": { "const": "local_transform" } }
+          },
+          "then": {
+            "required": ["transformId"]
+          }
+        },
+        {
+          "if": {
+            "properties": { "type": { "enum": ["llm_text", "llm_vision"] } }
+          },
+          "then": {
+            "required": ["userPromptTemplate"]
+          }
+        }
+      ]
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["text_card", "file_shelf", "paste_back"]
+        },
+        "autoCopy": {
+          "type": "boolean",
+          "default": false
+        },
+        "allowPasteBack": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "author": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "shareable": {
+      "type": "boolean",
+      "default": true
+    },
+    "builtin": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

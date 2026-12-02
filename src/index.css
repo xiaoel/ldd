@@ -1,0 +1,211 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text",
+    "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  background: transparent;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+html:not([data-view="settings"]),
+html:not([data-view="settings"]) body,
+html:not([data-view="settings"]) #root {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html[data-view="settings"],
+html[data-view="settings"] body,
+html[data-view="settings"] #root {
+  background: #0b0c0e;
+  color: #f4f4f5;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Apple-grade Obsidian Capsule Surface */
+.island-shell {
+  background: linear-gradient(180deg, rgba(16, 17, 20, 0.97) 0%, rgba(7, 7, 9, 0.985) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.085),
+    0 14px 36px -8px rgba(0, 0, 0, 0.78),
+    0 3px 10px -2px rgba(0, 0, 0, 0.62);
+}
+
+.island-shell-modal {
+  background: linear-gradient(180deg, rgba(22, 11, 13, 0.98) 0%, rgba(9, 7, 9, 0.99) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(248, 113, 113, 0.24),
+    inset 0 0 0 1px rgba(239, 68, 68, 0.42),
+    0 0 28px -4px rgba(220, 38, 38, 0.36),
+    0 16px 40px -8px rgba(0, 0, 0, 0.85);
+}
+
+/* Subtle breathing pulse for P0 Approval Gate */
+@keyframes approval-pulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 1px 0 rgba(248, 113, 113, 0.22),
+      inset 0 0 0 1px rgba(239, 68, 68, 0.42),
+      0 0 22px -4px rgba(220, 38, 38, 0.32),
+      0 16px 38px -8px rgba(0, 0, 0, 0.85);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(252, 165, 165, 0.34),
+      inset 0 0 0 1px rgba(239, 68, 68, 0.72),
+      0 0 34px -2px rgba(239, 68, 68, 0.52),
+      0 16px 38px -8px rgba(0, 0, 0, 0.85);
+  }
+}
+
+.animate-approval-pulse {
+  animation: approval-pulse 2.2s ease-in-out infinite;
+}
+
+/* Subtle amber breathing surface for P4 Guard Urgent Alert */
+@keyframes guard-amber-pulse {
+  0%,
+  100% {
+    box-shadow:
+      inset 0 1px 0 rgba(251, 191, 36, 0.22),
+      inset 0 0 0 1px rgba(245, 158, 11, 0.42),
+      0 0 22px -6px rgba(245, 158, 11, 0.28),
+      0 14px 36px -8px rgba(0, 0, 0, 0.82);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(253, 224, 71, 0.34),
+      inset 0 0 0 1px rgba(251, 191, 36, 0.68),
+      0 0 30px -4px rgba(245, 158, 11, 0.44),
+      0 14px 36px -8px rgba(0, 0, 0, 0.82);
+  }
+}
+
+.island-shell-guard {
+  background: linear-gradient(180deg, rgba(24, 18, 10, 0.975) 0%, rgba(10, 9, 9, 0.99) 100%);
+  animation: guard-amber-pulse 2.4s ease-in-out infinite;
+}
+
+/* Subtle cold-silver flowing edge glow during Magic Slot Skill execution */
+@keyframes skill-orbit {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.skill-shimmer-ring {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1.5px;
+  pointer-events: none;
+  overflow: hidden;
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+.skill-shimmer-ring::before {
+  content: "";
+  position: absolute;
+  inset: -140%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 240deg,
+    rgba(148, 197, 255, 0.45) 295deg,
+    rgba(244, 248, 255, 0.92) 330deg,
+    rgba(148, 197, 255, 0.25) 355deg,
+    transparent 360deg
+  );
+  animation: skill-orbit 2.4s linear infinite;
+}
+
+/* Audio spectrum bars */
+@keyframes eq-bar-1 {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(0.95); }
+}
+@keyframes eq-bar-2 {
+  0%, 100% { transform: scaleY(0.88); }
+  45% { transform: scaleY(0.28); }
+  80% { transform: scaleY(0.75); }
+}
+@keyframes eq-bar-3 {
+  0%, 100% { transform: scaleY(0.42); }
+  35% { transform: scaleY(1); }
+  70% { transform: scaleY(0.36); }
+}
+@keyframes eq-bar-4 {
+  0%, 100% { transform: scaleY(0.68); }
+  55% { transform: scaleY(0.26); }
+}
+
+.eq-bar-1 { animation: eq-bar-1 0.85s ease-in-out infinite; }
+.eq-bar-2 { animation: eq-bar-2 0.72s ease-in-out infinite; }
+.eq-bar-3 { animation: eq-bar-3 0.94s ease-in-out infinite; }
+.eq-bar-4 { animation: eq-bar-4 0.78s ease-in-out infinite; }
+
+/* Subtle idle dot breathing */
+@keyframes idle-breathe {
+  0%, 100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.08);
+  }
+}
+
+.animate-idle-breathe {
+  animation: idle-breathe 3.2s ease-in-out infinite;
+}
+
+/* Refined dark scrollbar */
+.island-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.island-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.island-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+.island-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}

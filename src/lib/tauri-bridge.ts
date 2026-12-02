@@ -1,0 +1,1501 @@
+import {
+  COMMANDS,
+  EVENTS,
+  type AgentTaskState,
+  type AppSettings,
+  type AvDeviceState,
+  type CalendarEvent,
+  type ClipboardItem,
+  type CommandContractMap,
+  type CommandName,
+  type DailyStatsSummary,
+  type DisplayMetrics,
+  type EventName,
+  type EventPayloadMap,
+  type ForegroundContext,
+  type GuardIngestPayload,
+  type GuardMessage,
+  type GuardMessagePriority,
+  type GuardSettings,
+  type McpConnectionInfo,
+  type MediaSnapshot,
+  type PartialAppSettings,
+  type QuickAskRequest,
+  type ShelfItem,
+  type SkillExportResult,
+  type SkillImportResult,
+  type SkillManifest,
+  type SkillUpsertPayload,
+  type SystemMetrics,
+  type TeleprompterAssistMode,
+  type TeleprompterAssistRequest,
+  type TeleprompterScriptPayload,
+} from '@contracts/ipc';
+import { guessKindFromMime, guessMimeFromName } from './format';
+
+export type UnlistenFn = () => void;
+
+export function isTauriRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  return '__TAURI_INTERNALS__' in window || '__TAURI__' in window;
+}
+
+// ============================================================================
+// Cross-Window & Local Event Bus (Supports Browser Preview & Demo Sandbox)
+// ============================================================================
+
+const DEMO_CHANNEL_NAME = 'island-ai-bridge-sync-v1';
+const SETTINGS_SYNC_EVENT = 'island://settings-updated';
+const TELEPROMPTER_SCRIPT_SYNC_EVENT = 'island://teleprompter-script-updated';
+const COMPANION_PET_SYNC_EVENT = 'island://companion-pet-trigger';
+const DEMO_RESET_SYNC_EVENT = 'island://demo-reset';
+
+type GenericListener = (payload: unknown) => void;
+const localListeners = new Map<string, Set<GenericListener>>();
+
+let broadcastChannel: BroadcastChannel | null = null;
+function getBroadcastChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
+    return null;
+  }
+  if (!broadcastChannel) {
+    try {
+      broadcastChannel = new BroadcastChannel(DEMO_CHANNEL_NAME);
+      broadcastChannel.onmessage = (ev: MessageEvent) => {
+        const data = ev.data as { event?: string; payload?: unknown } | null;
+        if (data?.event) {
+          dispatchLocalEvent(data.event, data.payload);
+        }
+      };
+    } catch {
+      return null;
+    }
+  }
+  return broadcastChannel;
+}
+
+function dispatchLocalEvent(event: string, payload: unknown): void {
+  const set = localListeners.get(event);
+  if (!set) return;
+  for (const fn of set) {
+    try {
+      fn(payload);
+    } catch {
+      // Isolate listener errors
+    }
+  }
+}
+
+export function subscribeLocalEvent(event: string, handler: GenericListener): UnlistenFn {
+  getBroadcastChannel();
+  let set = localListeners.get(event);
+  if (!set) {
+    set = new Set();
+    localListeners.set(event, set);
+  }
+  set.add(handler);
+  return () => {
+    set?.delete(handler);
+  };
+}
+
+async function emitInternalCrossWindow(event: string, payload: unknown): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      const { emit } = await import('@tauri-apps/api/event');
+      await emit(event, payload);
+      return;
+    } catch {
+      // Fallback below if Tauri emit fails
+    }
+  }
+  dispatchLocalEvent(event, payload);
+  try {
+    getBroadcastChannel()?.postMessage({ event, payload });
+  } catch {
+    // Ignore
+  }
+}
+
+async function listenInternalCrossWindow<T>(
+  event: string,
+  handler: (payload: T) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    try {
+      const { listen } = await import('@tauri-apps/api/event');
+      return await listen<T>(event, (ev) => {
+        handler(ev.payload);
+      });
+    } catch {
+      // Fallback to local/BroadcastChannel below
+    }
+  }
+  return subscribeLocalEvent(event, (p) => {
+    handler(p as T);
+  });
+}
+
+/**
+ * Emit an IslandAI event across windows (Tauri emit + local/BroadcastChannel fallback).
+ * Used primarily by Settings Demo Sandbox and browser mock runtime.
+ */
+export async function emitBridgeEvent<K extends EventName>(
+  event: K,
+  payload: EventPayloadMap[K],
+): Promise<void> {
+  await emitInternalCrossWindow(event, payload);
+}
+
+export async function broadcastSettingsUpdated(settings: AppSettings): Promise<void> {
+  await emitInternalCrossWindow(SETTINGS_SYNC_EVENT, settings);
+}
+
+export async function listenSettingsUpdated(
+  handler: (settings: AppSettings) => void,
+): Promise<UnlistenFn> {
+  return listenInternalCrossWindow<AppSettings>(SETTINGS_SYNC_EVENT, handler);
+}
+
+export async function broadcastTeleprompterScriptUpdated(
+  payload: TeleprompterScriptPayload,
+): Promise<void> {
+  await emitInternalCrossWindow(TELEPROMPTER_SCRIPT_SYNC_EVENT, payload);
+}
+
+export async function listenTeleprompterScriptUpdated(
+  handler: (payload: TeleprompterScriptPayload) => void,
+): Promise<UnlistenFn> {
+  return listenInternalCrossWindow<TeleprompterScriptPayload>(
+    TELEPROMPTER_SCRIPT_SYNC_EVENT,
+    handler,
+  );
+}
+
+export async function triggerCompanionPetBroadcast(): Promise<void> {
+  await emitInternalCrossWindow(COMPANION_PET_SYNC_EVENT, { at: Date.now() });
+}
+
+export async function listenCompanionPetBroadcast(
+  handler: () => void,
+): Promise<UnlistenFn> {
+  return listenInternalCrossWindow<{ at: number }>(COMPANION_PET_SYNC_EVENT, () => {
+    handler();
+  });
+}
+
+export async function triggerDemoResetBroadcast(): Promise<void> {
+  await emitInternalCrossWindow(DEMO_RESET_SYNC_EVENT, { at: Date.now() });
+}
+
+export async function listenDemoResetBroadcast(
+  handler: () => void,
+): Promise<UnlistenFn> {
+  return listenInternalCrossWindow<{ at: number }>(DEMO_RESET_SYNC_EVENT, () => {
+    handler();
+  });
+}
+
+// ============================================================================
+// Mock Runtime Store (Pure Browser Preview Fallback)
+// ============================================================================
+
+const MOCK_SETTINGS_STORAGE_KEY = 'island-ai-mock-settings-v1';
+const MOCK_TELEPROMPTER_STORAGE_KEY = 'island-ai-mock-teleprompter-v1';
+const MOCK_1PX_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+export const DEFAULT_GUARD_SETTINGS: GuardSettings = {
+  enabled: true,
+  urgentKeywords: ['紧急', '线上故障', '崩溃', 'P0', '老板', '审批', '宕机'],
+  mutedSources: [],
+  autoSummarizeCount: 5,
+};
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  launchAtStartup: false,
+  locale: 'zh-CN',
+  toggleShortcut: 'Alt+Space',
+  quickAskShortcut: 'Alt+Shift+Space',
+  teleprompterShortcut: 'Alt+Shift+T',
+  mcpPort: 37421,
+  llm: {
+    baseUrl: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    visionModel: 'gpt-4o',
+    hasApiKey: false,
+  },
+  layout: {
+    displayIndex: 0,
+    topOffsetPx: 6,
+    autoHideInFullscreen: true,
+    fullscreenWhitelist: ['Code.exe', 'Cursor.exe', 'WindowsTerminal.exe'],
+    showLyrics: true,
+    companionPreset: 'cat',
+  },
+  teleprompter: {
+    excludeFromCapture: true,
+    autoPromptOnMeeting: true,
+    fontSizePx: 16,
+    opacity: 0.88,
+    scrollSpeed: 1,
+  },
+  calendar: {
+    enabled: false,
+    icsUrl: '',
+    refreshMinutes: 15,
+  },
+  guard: structuredClone(DEFAULT_GUARD_SETTINGS),
+};
+
+export const DEFAULT_TELEPROMPTER_SCRIPT: TeleprompterScriptPayload = {
+  script:
+    '大家好，今天用 60 秒带大家看一款真正长在屏幕顶部的 AI 桌面中枢 —— IslandAI。\n\n' +
+    '平时写代码、做设计、开线上会议时，我们总要在十几个窗口之间反复切屏。\n\n' +
+    '现在只需要把图片、表格或文案往屏幕顶部一拖，左半区直接收纳进 AirShelf，右半区丢进 Magic Slot 秒级流式出图提词、提炼洞察。\n\n' +
+    '更关键的是，当 Claude Code 或 Cursor 在后台跑任务时，灵动岛实时展示进度环；一旦涉及删文件等高危命令，P0 红色审批闸门立刻拦截。\n\n' +
+    '而此刻你正在看的这段流畅口播，其实就来自摄像头正下方的「防录屏隐形 AI 提词器」—— 共享屏幕和录屏软件里完全隐身，只有我自己肉眼可见。',
+  contextNotes:
+    '产品名：IslandAI（Tauri v2 跨平台 AI 灵动岛）\n核心亮点：固定大画布透明穿透不抢焦点、AirShelf 原生拖拽、Magic Slot 流式 Skill、本地 MCP P0 安全审批、防录屏隐形 AI 提词器、赛博打工搭子。',
+};
+
+export const BUILTIN_MOCK_SKILLS: SkillManifest[] = [
+  {
+    id: 'builtin.image.luxury-prompt',
+    version: '1.0.0',
+    name: '反推高奢提示词',
+    icon: 'sparkles',
+    description: '拆解构图、光影与材质，输出可复用的中英双语视觉提示词',
+    acceptMime: ['image/*'],
+    executor: { type: 'llm_vision', modelTier: 'vision_default' },
+    output: { mode: 'text_card', autoCopy: false, allowPasteBack: true },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin.image.ocr',
+    version: '1.0.0',
+    name: 'OCR 精准提字',
+    icon: 'scan-text',
+    description: '高保真提取图片中的排版文字、表格与代码片段',
+    acceptMime: ['image/*'],
+    executor: { type: 'llm_vision', modelTier: 'vision_default' },
+    output: { mode: 'text_card', autoCopy: true, allowPasteBack: true },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin.doc.insight',
+    version: '1.0.0',
+    name: '表格核心洞察',
+    icon: 'file-spreadsheet',
+    description: '解析 CSV / Excel / PDF 提炼关键指标、异常趋势与行动建议',
+    acceptMime: [
+      'text/csv',
+      'application/pdf',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ],
+    executor: { type: 'llm_text', modelTier: 'default' },
+    output: { mode: 'text_card', autoCopy: false, allowPasteBack: false },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin.text.polish',
+    version: '1.0.0',
+    name: '去 AI 味润色',
+    icon: 'wand-sparkles',
+    description: '消除机械过渡词，重构为克制自然、有呼吸感的人类表达',
+    acceptMime: ['text/plain', 'text/markdown', 'text/*'],
+    executor: { type: 'llm_text', modelTier: 'default' },
+    output: { mode: 'text_card', autoCopy: false, allowPasteBack: true },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin.text.translate',
+    version: '1.0.0',
+    name: '精准中英互译',
+    icon: 'languages',
+    description: '保持专业术语与原意语境的地道中英双语互译',
+    acceptMime: ['text/plain', 'text/markdown', 'text/*'],
+    executor: { type: 'llm_text', modelTier: 'fast' },
+    output: { mode: 'text_card', autoCopy: false, allowPasteBack: true },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin.text.todos',
+    version: '1.0.0',
+    name: '提炼行动待办',
+    icon: 'list-checks',
+    description: '从长文本、会议纪要或聊天记录中提炼结构化行动项与负责人',
+    acceptMime: ['text/plain', 'text/markdown', 'text/*'],
+    executor: { type: 'llm_text', modelTier: 'fast' },
+    output: { mode: 'text_card', autoCopy: false, allowPasteBack: true },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
+];
+
+function loadMockSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(MOCK_SETTINGS_STORAGE_KEY);
+    if (!raw) return structuredClone(DEFAULT_APP_SETTINGS);
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      ...parsed,
+      llm: { ...DEFAULT_APP_SETTINGS.llm, ...(parsed.llm ?? {}) },
+      layout: { ...DEFAULT_APP_SETTINGS.layout, ...(parsed.layout ?? {}) },
+      teleprompter: { ...DEFAULT_APP_SETTINGS.teleprompter, ...(parsed.teleprompter ?? {}) },
+      calendar: { ...DEFAULT_APP_SETTINGS.calendar, ...(parsed.calendar ?? {}) },
+      guard: { ...DEFAULT_GUARD_SETTINGS, ...(parsed.guard ?? {}) },
+    };
+  } catch {
+    return structuredClone(DEFAULT_APP_SETTINGS);
+  }
+}
+
+function loadMockTeleprompterScript(): TeleprompterScriptPayload {
+  try {
+    const raw = localStorage.getItem(MOCK_TELEPROMPTER_STORAGE_KEY);
+    if (!raw) return structuredClone(DEFAULT_TELEPROMPTER_SCRIPT);
+    const parsed = JSON.parse(raw) as Partial<TeleprompterScriptPayload>;
+    return {
+      script: typeof parsed.script === 'string' ? parsed.script : DEFAULT_TELEPROMPTER_SCRIPT.script,
+      contextNotes:
+        typeof parsed.contextNotes === 'string'
+          ? parsed.contextNotes
+          : DEFAULT_TELEPROMPTER_SCRIPT.contextNotes,
+    };
+  } catch {
+    return structuredClone(DEFAULT_TELEPROMPTER_SCRIPT);
+  }
+}
+
+let mockSettings: AppSettings = loadMockSettings();
+let mockTeleprompterScript: TeleprompterScriptPayload = loadMockTeleprompterScript();
+let mockAvState: AvDeviceState = { cameraActive: false, micActive: false };
+let mockShelf: ShelfItem[] = [];
+let mockMedia: MediaSnapshot | null = null;
+let mockTasks: AgentTaskState[] = [];
+let mockCustomSkills: SkillManifest[] = [];
+let mockGuardMessages: GuardMessage[] = [];
+let mockSkillRunsToday = 6;
+let mockApprovalsToday = 3;
+let mockContext: ForegroundContext = {
+  appName: 'VS Code',
+  title: 'IslandApp.tsx — island-ai',
+  category: 'code',
+};
+let mockMetrics: SystemMetrics = {
+  cpuPercent: 18,
+  memPercent: 54,
+  netDownKbps: 420,
+  netUpKbps: 64,
+  volumePercent: 68,
+  isMuted: false,
+  batteryPercent: 86,
+  isCharging: true,
+  updatedAt: Date.now(),
+};
+let mockClipboardSequence = 0;
+let mockClipboard: ClipboardItem[] = [
+  {
+    id: 'clip_seed_1',
+    kind: 'color',
+    preview: '#38BDF8',
+    fullText: '#38BDF8',
+    pinned: true,
+    createdAt: Date.now() - 120_000,
+  },
+  {
+    id: 'clip_seed_2',
+    kind: 'text',
+    preview: "error TS2554: Expected 2 arguments, but got 1 in src/stores/settings-store.ts",
+    fullText:
+      "error TS2554: Expected 2 arguments, but got 1 in src/stores/settings-store.ts:34:30",
+    pinned: false,
+    createdAt: Date.now() - 45_000,
+  },
+  {
+    id: 'clip_seed_3',
+    kind: 'url',
+    preview: 'https://v2.tauri.app/reference/javascript/api/',
+    fullText: 'https://v2.tauri.app/reference/javascript/api/',
+    pinned: false,
+    createdAt: Date.now() - 260_000,
+  },
+  {
+    id: 'clip_seed_4',
+    kind: 'text',
+    preview: '老板下午三点那个方案评审咱们先对齐核心指标，我把原型放到灵动岛暂存架了。',
+    fullText: '老板下午三点那个方案评审咱们先对齐核心指标，我把原型放到灵动岛暂存架了。',
+    pinned: false,
+    createdAt: Date.now() - 510_000,
+  },
+];
+
+function persistMockSettings(): void {
+  try {
+    localStorage.setItem(MOCK_SETTINGS_STORAGE_KEY, JSON.stringify(mockSettings));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function persistMockTeleprompterScript(): void {
+  try {
+    localStorage.setItem(
+      MOCK_TELEPROMPTER_STORAGE_KEY,
+      JSON.stringify(mockTeleprompterScript),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function buildMockMcpInfo(): McpConnectionInfo {
+  const port = mockSettings.mcpPort || 37421;
+  const token = 'isl_dev_9f4a2e8b1c7d6e3a5f0b9c8d7e6f5a4b';
+  const endpointUrl = `http://127.0.0.1:${port}/mcp`;
+  const configSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        island_ai: {
+          url: endpointUrl,
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
+  return { port, token, endpointUrl, configSnippet };
+}
+
+function getAllMockSkills(): SkillManifest[] {
+  return [...mockCustomSkills, ...BUILTIN_MOCK_SKILLS];
+}
+
+function buildMockCalendarEvent(): CalendarEvent | null {
+  const calendar = mockSettings.calendar;
+  if (!calendar?.enabled || !calendar.icsUrl.trim()) return null;
+  const now = Date.now();
+  return {
+    id: 'mock_calendar_next',
+    title: '产品周会 · 进度对齐',
+    startAt: now + 8 * 60_000,
+    endAt: now + 38 * 60_000,
+    location: '腾讯会议',
+    joinUrl: 'https://meeting.tencent.com/demo',
+    allDay: false,
+  };
+}
+
+/**
+ * Local mirror of the backend's one-sentence message digest used by the
+ * browser mock runtime: fold whitespace, prefer the title, take the first
+ * sentence, and truncate to 44 characters.
+ */
+export function deriveSummary(title?: string, body?: string): string {
+  const fold = (value?: string) => (value ?? '').replace(/\s+/g, ' ').trim();
+  const source = fold(title) || fold(body);
+  if (!source) return '新消息';
+  const firstSentence = (source.split(/[。！？!?；;]/)[0] ?? '').trim() || source;
+  const chars = Array.from(firstSentence);
+  return chars.length > 44 ? `${chars.slice(0, 44).join('')}…` : firstSentence;
+}
+
+function toBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(b64: string): string {
+  const normalized = b64.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/** Recursively serialize an object with keys in alphabetical order (serde_json compact style). */
+function canonicalJson(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    const keys = Object.keys(obj).sort();
+    return `{${keys
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`)
+      .join(',')}}`;
+  }
+  const serialized = JSON.stringify(value);
+  return serialized === undefined ? 'null' : serialized;
+}
+
+/** SHA-256 digest truncated to the first 4 bytes, rendered as 8 lowercase hex chars. */
+async function sha256Hex8(input: string): Promise<string> {
+  const subtle =
+    typeof globalThis.crypto !== 'undefined' ? globalThis.crypto.subtle : undefined;
+  if (!subtle) {
+    throw new Error('当前环境不支持 Web Crypto，无法生成或校验兼容的分享口令');
+  }
+  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest).slice(0, 4))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/** Canonical export payload matching the backend's serde_json field set (Option => null). */
+function buildCanonicalExport(target: SkillManifest) {
+  return {
+    $schema: 'https://island-ai.local/schemas/skill-v1.json',
+    id: target.id,
+    version: target.version || '1.0.0',
+    name: target.name,
+    icon: target.icon,
+    description: target.description,
+    acceptMime: target.acceptMime,
+    executor: {
+      type: target.executor.type,
+      modelTier: target.executor.modelTier ?? null,
+      modelOverride: target.executor.modelOverride ?? null,
+      systemPrompt: target.executor.systemPrompt ?? null,
+      userPromptTemplate: target.executor.userPromptTemplate ?? null,
+      temperature: target.executor.temperature ?? null,
+    },
+    output: {
+      mode: target.output.mode,
+      autoCopy: Boolean(target.output.autoCopy),
+      allowPasteBack: target.output.allowPasteBack ?? true,
+    },
+    author: target.author || 'Community',
+    shareable: true,
+  };
+}
+
+function runMockGuardSummarize(): { runId: string } {
+  const runId = `guard_sum_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const unreadFolded = mockGuardMessages.filter((m) => m.priority === 'folded' && !m.read);
+  const fullText =
+    unreadFolded.length === 0
+      ? '当前没有待总结的未读折叠消息，桌面一片清净。'
+      : `已为你提炼 ${unreadFolded.length} 条静默杂讯（无需切换软件）：\n` +
+        `1. 社群闲聊与拼单通知：共 ${Math.max(1, unreadFolded.length - 1)} 条，均为非工作紧急动态，可下班再看。\n` +
+        `2. 营销与系统常规推送：已自动归档至折叠信箱，无需要求立即回复。\n` +
+        `3. 结论：当前无阻塞事项，可安心继续保持心流。`;
+
+  const chunks = fullText.match(/.{1,16}/gs) ?? [fullText];
+  let idx = 0;
+  let acc = '';
+  const timer = window.setInterval(() => {
+    if (idx < chunks.length) {
+      acc += chunks[idx];
+      idx += 1;
+      void emitBridgeEvent(EVENTS.GUARD_SUMMARY_PROGRESS, {
+        runId,
+        status: 'running',
+        streamChunk: acc,
+      });
+    } else {
+      window.clearInterval(timer);
+      void emitBridgeEvent(EVENTS.GUARD_SUMMARY_PROGRESS, {
+        runId,
+        status: 'completed',
+        outputText: fullText,
+      });
+    }
+  }, 70);
+
+  return { runId };
+}
+
+function runMockSkillExecution(skillId: string, inputs: ShelfItem[]): { runId: string } {
+  mockSkillRunsToday += 1;
+  const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const skill = getAllMockSkills().find((s) => s.id === skillId) ?? BUILTIN_MOCK_SKILLS[0];
+  const inputLabel = inputs.map((i) => i.name).join(', ') || '已选素材';
+
+  const outputBySkill: Record<string, string> = {
+    'builtin.image.luxury-prompt':
+      `【高奢视觉提示词 · ${inputLabel}】\n` +
+      `Studio macro photography of minimalist matte obsidian hardware resting on honed basalt slate, soft directional rim lighting from 45 degrees, subtle brushed titanium specular highlights, shallow depth of field, 85mm f/1.8 lens, architectural shadows, ultra-clean commercial campaign aesthetic, zero clutter --ar 16:9 --stylize 150`,
+    'builtin.image.ocr':
+      `【OCR 提取正文 · ${inputLabel}】\n` +
+      `IslandAI v0.5 架构核心原则：\n1. 固定 760×380 透明无边框大画布 + 动态 HitRect 精准穿透\n2. P0~P8 优先级仲裁状态机，审批闸门永不误折叠`,
+    'builtin.doc.insight':
+      `【数据核心洞察 · ${inputLabel}】\n` +
+      `• 异常流量峰值集中在「桌面 AI 工作流」与「防录屏提词」两类场景，互动率高出均值 3.4×。\n` +
+      `• 建议优先突出 15 秒一镜到底拖拽体验与 MCP 审批安全闭环。`,
+    'builtin.text.polish':
+      `把复杂留在后台，把克制留给桌面。文件一拖即收、AI 一放即算，高危命令弹出即审——不需要多开一个标签页，一切就在屏幕顶部安静发生。`,
+    'builtin.text.translate':
+      `Keep complexity behind the glass, and restraint at the top of your screen.\n把复杂留在幕后，把克制留在屏幕顶缘。`,
+    'builtin.text.todos':
+      `【提炼行动待办 · ${inputLabel}】\n` +
+      `1. [高优] 完成 Windows 真机拖拽磁吸与 OLE 拖出冒烟验证\n` +
+      `2. [常规] 在 Claude Code 中接入本地 MCP Server 并演练高危审批流\n` +
+      `3. [后续] 录制 15 秒五态丝滑形变实机展示视频`,
+  };
+
+  const fullText =
+    outputBySkill[skill.id] ??
+    `已完成「${skill.name}」处理（输入：${inputLabel}），结果已准备就绪。`;
+
+  const chunks = fullText.match(/.{1,18}/gs) ?? [fullText];
+  let idx = 0;
+  let accumulated = '';
+
+  const timer = window.setInterval(() => {
+    if (idx < chunks.length) {
+      accumulated += chunks[idx];
+      idx += 1;
+      void emitBridgeEvent(EVENTS.SKILL_PROGRESS, {
+        runId,
+        skillId: skill.id,
+        status: 'running',
+        streamChunk: accumulated,
+      });
+    } else {
+      window.clearInterval(timer);
+      const outputFiles: ShelfItem[] = [];
+      if (skill.output.mode === 'file_shelf' && fullText.trim()) {
+        const safeName =
+          skill.name.trim().replace(/[\\/:*?"<>|]/g, '_') || 'skill-output';
+        const fileItem: ShelfItem = {
+          id: `shelf_skill_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'file',
+          name: `${safeName}.md`,
+          previewText: fullText.slice(0, 160),
+          mimeType: 'text/markdown',
+          sizeBytes: new TextEncoder().encode(fullText).length,
+          createdAt: Date.now(),
+        };
+        mockShelf = [fileItem, ...mockShelf];
+        outputFiles.push(fileItem);
+      }
+      void emitBridgeEvent(EVENTS.SKILL_PROGRESS, {
+        runId,
+        skillId: skill.id,
+        status: 'completed',
+        outputText: fullText,
+        ...(outputFiles.length > 0 ? { outputFiles } : {}),
+      });
+    }
+  }, 95);
+
+  return { runId };
+}
+
+function runMockTeleprompterAssist(req: TeleprompterAssistRequest): { runId: string } {
+  const runId = `tp_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const mode: TeleprompterAssistMode = req.mode;
+  const topic = req.prompt.trim() || '当前议题';
+
+  const fullText =
+    mode === 'meeting_summary'
+      ? `# 会议结构化纪要\n\n` +
+        `## 核心结论\n` +
+        `- 确认围绕「${topic.slice(0, 36)}」推进 v0.5 隐形提词与赛博搭子联合发布。\n` +
+        `- 防录屏能力基于系统原生窗口显示亲和性（WDA_EXCLUDEFROMCAPTURE / NSWindowSharingNone），共享屏幕零泄露。\n\n` +
+        `## 行动待办\n` +
+        `1. 完成腾讯会议与 OBS 录屏双场景实机隐身验收。\n` +
+        `2. 制作 15 秒一镜到底口播与搭子联动演示短片。`
+      : `• 直接切入核心：针对「${topic.slice(0, 28)}」，先给 1 句明确结论，再补数据支撑。\n` +
+        `• 技术差异化：零 Resize 透明画布 + 系统级防录屏，会议共享屏幕时完全不可见且不抢焦点。\n` +
+        `• 自然收口反问：顺势确认对方最关注的落地指标（耗时、稳定性或团队接入成本）。`;
+
+  const chunks = fullText.match(/.{1,14}/gs) ?? [fullText];
+  let idx = 0;
+  let accumulated = '';
+
+  const timer = window.setInterval(() => {
+    if (idx < chunks.length) {
+      accumulated += chunks[idx];
+      idx += 1;
+      void emitBridgeEvent(EVENTS.TELEPROMPTER_ASSIST_PROGRESS, {
+        runId,
+        mode,
+        status: 'running',
+        streamChunk: accumulated,
+      });
+    } else {
+      window.clearInterval(timer);
+      if (mode === 'meeting_summary') {
+        const summaryItem: ShelfItem = {
+          id: `shelf_meeting_${Date.now()}`,
+          kind: 'text',
+          name: `会议纪要_${new Date().toTimeString().slice(0, 5).replace(':', '')}.md`,
+          previewText: fullText,
+          mimeType: 'text/markdown',
+          sizeBytes: new TextEncoder().encode(fullText).length,
+          createdAt: Date.now(),
+        };
+        mockShelf = [summaryItem, ...mockShelf];
+        void emitBridgeEvent(EVENTS.TELEPROMPTER_ASSIST_PROGRESS, {
+          runId,
+          mode,
+          status: 'completed',
+          outputText: fullText,
+          shelfItem: summaryItem,
+        });
+      } else {
+        void emitBridgeEvent(EVENTS.TELEPROMPTER_ASSIST_PROGRESS, {
+          runId,
+          mode,
+          status: 'completed',
+          outputText: fullText,
+        });
+      }
+    }
+  }, 85);
+
+  return { runId };
+}
+
+function runMockQuickAsk(req: QuickAskRequest): { runId: string } {
+  const runId = `qa_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const prompt = req.prompt.trim();
+  const clipNote =
+    req.includeClipboard && req.clipboardText
+      ? `\n（已结合剪贴板上下文：${req.clipboardText.slice(0, 42)}${req.clipboardText.length > 42 ? '…' : ''}）`
+      : '';
+
+  const fullText = /报错|error|ts\d+/i.test(`${prompt} ${req.clipboardText ?? ''}`)
+    ? `诊断结论：函数泛型签名中的条件类型判断未覆盖空对象类型，导致无参命令被推断为必填 2 个参数。${clipNote}\n\n` +
+      `修复建议：\n将 \`keyof T extends never\` 调整为 \`Record<string, never> extends T\`，即可同时兼容无参命令与全可选参数命令。`
+    : /改写|润色|高情商|草稿/.test(prompt)
+      ? `润色建议：${clipNote}\n\n` +
+        `「下午三点的方案评审我们优先对齐几个核心指标，最新交互原型已经放在共享目录了，大家有空可以先过一遍，会上直接聚焦关键决策。」`
+      : `围绕「${prompt.slice(0, 36)}」的极速回答：${clipNote}\n\n` +
+        `1. 先锚定单一高频场景做通最小闭环，再逐步叠加自动化能力。\n` +
+        `2. 结果已准备好，可直接点击下方「贴回原光标」无缝写入原编辑窗口。`;
+
+  const chunks = fullText.match(/.{1,16}/gs) ?? [fullText];
+  let idx = 0;
+  let accumulated = '';
+
+  const timer = window.setInterval(() => {
+    if (idx < chunks.length) {
+      accumulated += chunks[idx];
+      idx += 1;
+      void emitBridgeEvent(EVENTS.QUICK_ASK_PROGRESS, {
+        runId,
+        status: 'running',
+        streamChunk: accumulated,
+      });
+    } else {
+      window.clearInterval(timer);
+      void emitBridgeEvent(EVENTS.QUICK_ASK_PROGRESS, {
+        runId,
+        status: 'completed',
+        outputText: fullText,
+      });
+    }
+  }, 70);
+
+  return { runId };
+}
+
+async function handleMockCommand<K extends CommandName>(
+  cmd: K,
+  args?: CommandContractMap[K]['args'],
+): Promise<CommandContractMap[K]['result']> {
+  switch (cmd) {
+    case COMMANDS.SYNC_HIT_RECTS:
+    case COMMANDS.SET_ISLAND_FOCUSABLE:
+    case COMMANDS.SET_ISLAND_INTERACTION_HIDDEN:
+      return undefined as CommandContractMap[K]['result'];
+
+    case COMMANDS.OPEN_SETTINGS_WINDOW: {
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.set('view', 'settings');
+        window.open(url.toString(), 'island-ai-settings', 'width=900,height=660');
+      }
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.AUTOSTART_GET:
+      return Boolean(mockSettings.launchAtStartup) as CommandContractMap[K]['result'];
+
+    case COMMANDS.AUTOSTART_SET: {
+      const { enabled } = args as { enabled: boolean };
+      mockSettings = { ...mockSettings, launchAtStartup: enabled };
+      persistMockSettings();
+      return enabled as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SYSTEM_OPEN_URL: {
+      const { url } = args as { url: string };
+      void emitBridgeEvent(EVENTS.ISLAND_NOTIFY, {
+        id: `system_open_${Date.now()}`,
+        title: '已请求系统打开链接',
+        body: url,
+        tone: 'info',
+        createdAt: Date.now(),
+      });
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SCREENSHOT_SAVE_IMAGE: {
+      const payload = args as {
+        pngBase64: string;
+        thumbDataUrl?: string;
+        name?: string;
+      };
+      const item: ShelfItem = {
+        id: `shelf_shot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        kind: 'image',
+        name: payload.name?.trim() || '区域截图',
+        thumbBase64: payload.thumbDataUrl || MOCK_1PX_PNG_DATA_URL,
+        mimeType: 'image/png',
+        sizeBytes: Math.max(64, Math.round(payload.pngBase64.length * 0.75)),
+        createdAt: Date.now(),
+      };
+      mockShelf = [item, ...mockShelf];
+      return item as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SET_CAPTURE_EXCLUDED: {
+      const excluded = (args as { excluded: boolean } | undefined)?.excluded ?? true;
+      mockSettings = {
+        ...mockSettings,
+        teleprompter: { ...mockSettings.teleprompter, excludeFromCapture: excluded },
+      };
+      persistMockSettings();
+      return excluded as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.GET_DISPLAY_METRICS: {
+      const metrics: DisplayMetrics = {
+        displayId: 'mock-primary',
+        name: 'Primary Display (Browser Preview)',
+        screenWidth: window.innerWidth || 1920,
+        screenHeight: window.innerHeight || 1080,
+        scaleFactor: window.devicePixelRatio || 1,
+        safeAreaTop: 0,
+        safeAreaBottom: 48,
+        hasNotch: false,
+        notchRect: null,
+        canvasOriginX: Math.max(0, Math.round(((window.innerWidth || 1920) - 760) / 2)),
+        canvasOriginY: 0,
+      };
+      return metrics as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MEDIA_GET_SNAPSHOT:
+      return mockMedia as CommandContractMap[K]['result'];
+
+    case COMMANDS.MEDIA_CONTROL: {
+      const payload = args as CommandContractMap[typeof COMMANDS.MEDIA_CONTROL]['args'];
+      if (mockMedia) {
+        if (payload.action === 'play_pause') {
+          mockMedia = { ...mockMedia, isPlaying: !mockMedia.isPlaying };
+        } else if (payload.action === 'seek' && typeof payload.value === 'number') {
+          mockMedia = {
+            ...mockMedia,
+            positionSec: Math.max(0, Math.min(mockMedia.durationSec, payload.value)),
+          };
+        } else if (payload.action === 'next' || payload.action === 'prev') {
+          mockMedia = {
+            ...mockMedia,
+            title: payload.action === 'next' ? 'Midnight City (Acoustic)' : 'Cornfield Chase',
+            artist: payload.action === 'next' ? 'M83 · Live Session' : 'Hans Zimmer',
+            accentHex: payload.action === 'next' ? '#38BDF8' : '#D97706',
+            positionSec: 0,
+            isPlaying: true,
+          };
+        }
+        void emitBridgeEvent(EVENTS.MEDIA_UPDATED, mockMedia);
+      }
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SHELF_LIST:
+      return [...mockShelf] as CommandContractMap[K]['result'];
+
+    case COMMANDS.SHELF_ADD_ITEMS: {
+      const payload = (args ?? {}) as { paths?: string[]; text?: string };
+      const added: ShelfItem[] = [];
+      const now = Date.now();
+      if (payload.paths && payload.paths.length > 0) {
+        payload.paths.forEach((p, idx) => {
+          const name = p.split(/[\\/]/).pop() || `file_${idx + 1}`;
+          const mimeType = guessMimeFromName(name);
+          added.push({
+            id: `shelf_${now}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+            kind: guessKindFromMime(mimeType),
+            name,
+            path: p,
+            mimeType,
+            sizeBytes: 128000 + idx * 45000,
+            createdAt: now,
+          });
+        });
+      }
+      if (payload.text && payload.text.trim()) {
+        const trimmed = payload.text.trim();
+        const isUrl = /^https?:\/\//i.test(trimmed);
+        added.push({
+          id: `shelf_${now}_txt_${Math.random().toString(36).slice(2, 6)}`,
+          kind: isUrl ? 'url' : 'text',
+          name: isUrl
+            ? new URL(trimmed).hostname
+            : `${trimmed.slice(0, 24)}${trimmed.length > 24 ? '…' : ''}`,
+          previewText: trimmed,
+          mimeType: 'text/plain',
+          sizeBytes: new TextEncoder().encode(trimmed).length,
+          createdAt: now,
+        });
+      }
+      mockShelf = [...added, ...mockShelf];
+      return added as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SHELF_REMOVE_ITEM: {
+      const id = (args as { id: string }).id;
+      mockShelf = mockShelf.filter((item) => item.id !== id);
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SHELF_CLEAR:
+      mockShelf = [];
+      return undefined as CommandContractMap[K]['result'];
+
+    case COMMANDS.SHELF_PACK_ZIP: {
+      const ids = (args as { ids: string[] }).ids;
+      const picked = mockShelf.filter((item) => ids.includes(item.id));
+      const totalSize = picked.reduce((sum, i) => sum + i.sizeBytes, 0) || 40960;
+      const zipItem: ShelfItem = {
+        id: `shelf_zip_${Date.now()}`,
+        kind: 'file',
+        name: `AirShelf_${picked.length || 1}items.zip`,
+        path: `C:\\Temp\\IslandAI\\AirShelf_${Date.now()}.zip`,
+        mimeType: 'application/zip',
+        sizeBytes: Math.round(totalSize * 0.72),
+        createdAt: Date.now(),
+      };
+      mockShelf = [zipItem, ...mockShelf];
+      return zipItem as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SHELF_START_DRAG: {
+      void emitBridgeEvent(EVENTS.ISLAND_NOTIFY, {
+        id: `notify_drag_${Date.now()}`,
+        title: '原生拖出已就绪',
+        body: '浏览器预览模式模拟系统拖拽（Tauri 客户端将直接拖入外部软件）',
+        tone: 'info',
+        createdAt: Date.now(),
+      });
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SKILL_LIST:
+      return getAllMockSkills() as CommandContractMap[K]['result'];
+
+    case COMMANDS.SKILL_EXECUTE: {
+      const payload = args as { skillId: string; inputs: ShelfItem[] };
+      return runMockSkillExecution(payload.skillId, payload.inputs) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SKILL_UPSERT: {
+      const { manifest } = args as SkillUpsertPayload;
+      const sanitized: SkillManifest = {
+        ...manifest,
+        id: manifest.id.trim() || `custom.${Date.now()}`,
+        builtin: false,
+        shareable: true,
+      };
+      mockCustomSkills = [
+        sanitized,
+        ...mockCustomSkills.filter((s) => s.id !== sanitized.id),
+      ];
+      void emitBridgeEvent(EVENTS.SKILLS_UPDATED, getAllMockSkills());
+      return sanitized as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SKILL_DELETE: {
+      const { skillId } = args as { skillId: string };
+      if (BUILTIN_MOCK_SKILLS.some((b) => b.id === skillId)) {
+        throw new Error('内置官方配方受只读保护，不可删除');
+      }
+      mockCustomSkills = mockCustomSkills.filter((s) => s.id !== skillId);
+      void emitBridgeEvent(EVENTS.SKILLS_UPDATED, getAllMockSkills());
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SKILL_EXPORT_CODE: {
+      const { skillId } = args as { skillId: string };
+      const target = getAllMockSkills().find((s) => s.id === skillId);
+      if (!target) {
+        throw new Error(`未找到配方：${skillId}`);
+      }
+      const payload = buildCanonicalExport(target);
+      const canonical = canonicalJson(payload);
+      const b64 = toBase64Url(canonical);
+      const checksum = await sha256Hex8(canonical);
+      const shareCode = `ISLAND-SKILL-V1:${b64}.${checksum}`;
+      const res: SkillExportResult = {
+        skillId: target.id,
+        shareCode,
+        jsonPretty: JSON.stringify(payload, null, 2),
+      };
+      return res as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SKILL_IMPORT_CODE: {
+      const { raw } = args as { raw: string };
+      const trimmed = raw.trim();
+      let jsonStr = trimmed;
+      let expectedChecksum: string | null = null;
+      if (trimmed.startsWith('ISLAND-SKILL-V1:')) {
+        const body = trimmed.slice('ISLAND-SKILL-V1:'.length);
+        const dotIdx = body.lastIndexOf('.');
+        if (dotIdx <= 0) {
+          throw new Error('分享口令格式无效（缺少校验和）');
+        }
+        const b64 = body.slice(0, dotIdx);
+        expectedChecksum = body.slice(dotIdx + 1).trim().toLowerCase();
+        jsonStr = fromBase64Url(b64);
+      }
+      let rawParsed: unknown;
+      try {
+        rawParsed = JSON.parse(jsonStr);
+      } catch {
+        throw new Error('无法解析 .island JSON 配方，请检查格式');
+      }
+      if (expectedChecksum !== null) {
+        // Hash the decoded token body bytes, matching the backend's verification.
+        const actualChecksum = await sha256Hex8(jsonStr);
+        if (actualChecksum !== expectedChecksum) {
+          throw new Error('分享口令校验失败，请确认口令复制完整');
+        }
+      }
+      const parsed = rawParsed as Partial<SkillManifest>;
+      if (!parsed.name || !parsed.executor?.type) {
+        throw new Error('配方缺少必填字段（name / executor.type）');
+      }
+      if (parsed.executor.type === 'local_transform') {
+        throw new Error('安全策略已拦截：禁止自动导入包含本地脚本/Transform 的外部配方');
+      }
+      const existingIds = new Set(getAllMockSkills().map((s) => s.id));
+      let finalId = (parsed.id || `custom.imported.${Date.now()}`).trim();
+      let renamedFrom: string | undefined;
+      if (existingIds.has(finalId)) {
+        renamedFrom = finalId;
+        finalId = `${finalId.replace(/^builtin\./, 'custom.')}.${Math.random().toString(36).slice(2, 6)}`;
+      }
+      const imported: SkillManifest = {
+        id: finalId,
+        version: parsed.version || '1.0.0',
+        name: parsed.name,
+        icon: parsed.icon || 'sparkles',
+        description: parsed.description || '导入的自定义 Skill 配方',
+        acceptMime:
+          Array.isArray(parsed.acceptMime) && parsed.acceptMime.length > 0
+            ? parsed.acceptMime
+            : ['*/*'],
+        executor: {
+          type: parsed.executor.type,
+          modelTier: parsed.executor.modelTier ?? 'default',
+          modelOverride: parsed.executor.modelOverride ?? undefined,
+          systemPrompt: parsed.executor.systemPrompt,
+          userPromptTemplate: parsed.executor.userPromptTemplate,
+          temperature: parsed.executor.temperature,
+        },
+        output: parsed.output ?? { mode: 'text_card', autoCopy: false, allowPasteBack: true },
+        author: parsed.author || 'Community',
+        shareable: true,
+        builtin: false,
+      };
+      mockCustomSkills = [imported, ...mockCustomSkills];
+      void emitBridgeEvent(EVENTS.SKILLS_UPDATED, getAllMockSkills());
+      const result: SkillImportResult = { manifest: imported, renamedFrom };
+      return result as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.STATS_GET_DAILY: {
+      const foldedToday = mockGuardMessages.filter((m) => m.priority === 'folded').length;
+      const urgentToday = mockGuardMessages.filter((m) => m.priority === 'urgent').length;
+      const summary: DailyStatsSummary = {
+        skillRunsToday: mockSkillRunsToday,
+        approvalsHandledToday: mockApprovalsToday,
+        foldedMessagesToday: foldedToday + 14,
+        urgentAlertsToday: urgentToday + 2,
+        customSkillCount: mockCustomSkills.length,
+        shelfItemCount: mockShelf.length,
+        clipboardItemCount: mockClipboard.length,
+      };
+      return summary as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.GUARD_LIST_MESSAGES: {
+      const payload = (args ?? {}) as {
+        priority?: GuardMessagePriority;
+        unreadOnly?: boolean;
+        limit?: number;
+      };
+      let list = [...mockGuardMessages].sort((a, b) => b.createdAt - a.createdAt);
+      if (payload.priority) {
+        list = list.filter((m) => m.priority === payload.priority);
+      }
+      if (payload.unreadOnly) {
+        list = list.filter((m) => !m.read);
+      }
+      return list.slice(0, payload.limit ?? 100) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.GUARD_INGEST_MESSAGE: {
+      const payload = args as GuardIngestPayload;
+      const guardCfg = mockSettings.guard ?? DEFAULT_GUARD_SETTINGS;
+      const hay = `${payload.source} ${payload.sender ?? ''} ${payload.title} ${payload.body}`.toLowerCase();
+      const isMuted = guardCfg.mutedSources.some(
+        (s) => s.trim() && payload.source.toLowerCase().includes(s.trim().toLowerCase()),
+      );
+      const matchedKeyword = isMuted
+        ? undefined
+        : guardCfg.urgentKeywords.find(
+            (kw) => kw.trim() && hay.includes(kw.trim().toLowerCase()),
+          );
+      const priority: GuardMessagePriority =
+        !guardCfg.enabled || Boolean(matchedKeyword) ? 'urgent' : 'folded';
+      const msg: GuardMessage = {
+        id: `gmsg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        source: payload.source,
+        sender: payload.sender,
+        title: payload.title,
+        body: payload.body,
+        summary: deriveSummary(payload.title, payload.body),
+        priority,
+        matchedKeyword,
+        read: false,
+        createdAt: Date.now(),
+      };
+      mockGuardMessages = [msg, ...mockGuardMessages].slice(0, 200);
+      void emitBridgeEvent(EVENTS.GUARD_MESSAGE_RECEIVED, msg);
+      if (msg.priority === 'urgent') {
+        void emitBridgeEvent(EVENTS.GUARD_URGENT_ALERT, msg);
+      }
+      return msg as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.GUARD_MARK_READ: {
+      const payload = (args ?? {}) as { ids?: string[]; all?: boolean };
+      if (payload.all) {
+        mockGuardMessages = mockGuardMessages.map((m) => ({ ...m, read: true }));
+      } else if (payload.ids && payload.ids.length > 0) {
+        const setIds = new Set(payload.ids);
+        mockGuardMessages = mockGuardMessages.map((m) =>
+          setIds.has(m.id) ? { ...m, read: true } : m,
+        );
+      }
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.GUARD_CLEAR_MESSAGES: {
+      const readOnly = (args as { readOnly?: boolean } | undefined)?.readOnly ?? false;
+      mockGuardMessages = readOnly ? mockGuardMessages.filter((m) => !m.read) : [];
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.GUARD_SUMMARIZE_FOLDED:
+      return runMockGuardSummarize() as CommandContractMap[K]['result'];
+
+    case COMMANDS.GUARD_OPEN_SOURCE: {
+      const { source } = args as { source: string };
+      void emitBridgeEvent(EVENTS.ISLAND_NOTIFY, {
+        id: `guard_open_${Date.now()}`,
+        title: '已尝试直达来源应用',
+        body: source,
+        tone: 'info',
+        createdAt: Date.now(),
+      });
+      return false as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.APPROVAL_RESPOND: {
+      mockApprovalsToday += 1;
+      const payload = args as CommandContractMap[typeof COMMANDS.APPROVAL_RESPOND]['args'];
+      void emitBridgeEvent(EVENTS.ISLAND_NOTIFY, {
+        id: `notify_apr_${Date.now()}`,
+        title: payload.decision === 'approve' ? '已批准 Agent 操作' : '已拒绝高危操作',
+        body: `请求 ${payload.requestId.slice(0, 12)} 已同步回传给 MCP 客户端`,
+        tone: payload.decision === 'approve' ? 'good' : 'warn',
+        createdAt: Date.now(),
+      });
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.MCP_GET_CONNECTION_INFO:
+      return buildMockMcpInfo() as CommandContractMap[K]['result'];
+
+    case COMMANDS.AGENT_LIST_TASKS:
+      return [...mockTasks] as CommandContractMap[K]['result'];
+
+    case COMMANDS.AV_GET_DEVICE_STATE:
+      return { ...mockAvState } as CommandContractMap[K]['result'];
+
+    case COMMANDS.TELEPROMPTER_GET_SCRIPT:
+      return { ...mockTeleprompterScript } as CommandContractMap[K]['result'];
+
+    case COMMANDS.TELEPROMPTER_SAVE_SCRIPT: {
+      const payload = args as TeleprompterScriptPayload;
+      mockTeleprompterScript = {
+        script: payload.script,
+        contextNotes: payload.contextNotes,
+      };
+      persistMockTeleprompterScript();
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.TELEPROMPTER_AI_ASSIST: {
+      const payload = args as TeleprompterAssistRequest;
+      return runMockTeleprompterAssist(payload) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.COMPANION_RESET_HYDRATE: {
+      void emitBridgeEvent(EVENTS.COMPANION_ACTIVITY, {
+        level: 'idle',
+        continuousActiveMins: 0,
+        hydrateSuggested: false,
+        updatedAt: Date.now(),
+      });
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SYSTEM_GET_METRICS:
+      mockMetrics = {
+        ...mockMetrics,
+        cpuPercent: Math.max(4, Math.min(92, Math.round(mockMetrics.cpuPercent + (Math.random() * 6 - 3)))),
+        netDownKbps: Math.max(0, Math.round(180 + Math.random() * 620)),
+        netUpKbps: Math.max(0, Math.round(18 + Math.random() * 96)),
+        updatedAt: Date.now(),
+      };
+      return { ...mockMetrics } as CommandContractMap[K]['result'];
+
+    case COMMANDS.CONTEXT_GET_FOREGROUND:
+      return { ...mockContext } as CommandContractMap[K]['result'];
+
+    case COMMANDS.CALENDAR_GET_NEXT:
+    case COMMANDS.CALENDAR_REFRESH:
+      return buildMockCalendarEvent() as CommandContractMap[K]['result'];
+
+    case COMMANDS.CLIPBOARD_GET_SEQUENCE: {
+      mockClipboardSequence += 1;
+      return mockClipboardSequence as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.CLIPBOARD_LIST: {
+      const payload = (args ?? {}) as { query?: string; limit?: number };      const q = payload.query?.trim().toLowerCase() ?? '';
+      const filtered = mockClipboard
+        .filter((item) => {
+          if (!q) return true;
+          return (
+            item.preview.toLowerCase().includes(q) ||
+            (item.fullText?.toLowerCase().includes(q) ?? false)
+          );
+        })
+        .sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          return b.createdAt - a.createdAt;
+        });
+      const limit = payload.limit ?? 80;
+      return filtered.slice(0, limit) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.CLIPBOARD_TOGGLE_PIN: {
+      const { id } = args as { id: string };
+      let updated: ClipboardItem | undefined;
+      mockClipboard = mockClipboard.map((item) => {
+        if (item.id === id) {
+          updated = { ...item, pinned: !item.pinned };
+          return updated;
+        }
+        return item;
+      });
+      return (updated ?? mockClipboard[0]) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.CLIPBOARD_DELETE_ITEM: {
+      const { id } = args as { id: string };
+      mockClipboard = mockClipboard.filter((item) => item.id !== id);
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.CLIPBOARD_CLEAR: {
+      const keepPinned = (args as { keepPinned?: boolean } | undefined)?.keepPinned ?? true;
+      mockClipboard = keepPinned ? mockClipboard.filter((i) => i.pinned) : [];
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.CLIPBOARD_PASTE_ITEM: {
+      const { id } = args as { id: string };
+      const item = mockClipboard.find((c) => c.id === id);
+      void emitBridgeEvent(EVENTS.ISLAND_NOTIFY, {
+        id: `clip_paste_${Date.now()}`,
+        title: '已回填粘贴至原窗口',
+        body: item?.preview.slice(0, 32) ?? '剪贴板内容已写入',
+        tone: 'good',
+        createdAt: Date.now(),
+      });
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.QUICK_ASK_EXECUTE: {
+      const payload = args as QuickAskRequest;
+      return runMockQuickAsk(payload) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.QUICK_ASK_PASTE_BACK: {
+      const { text } = args as { text: string };
+      void emitBridgeEvent(EVENTS.ISLAND_NOTIFY, {
+        id: `qa_paste_${Date.now()}`,
+        title: '闪念回答已贴回原光标',
+        body: text.slice(0, 34),
+        tone: 'good',
+        createdAt: Date.now(),
+      });
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.CONFIG_GET:
+      return structuredClone(mockSettings) as CommandContractMap[K]['result'];
+
+    case COMMANDS.CONFIG_UPDATE: {
+      const patch = (args as { patch: PartialAppSettings }).patch;
+      mockSettings = {
+        ...mockSettings,
+        ...patch,
+        llm: { ...mockSettings.llm, ...(patch.llm ?? {}) },
+        layout: { ...mockSettings.layout, ...(patch.layout ?? {}) },
+        teleprompter: { ...mockSettings.teleprompter, ...(patch.teleprompter ?? {}) },
+        calendar: patch.calendar
+          ? { ...mockSettings.calendar, ...patch.calendar }
+          : mockSettings.calendar,
+        guard: patch.guard
+          ? { ...DEFAULT_GUARD_SETTINGS, ...patch.guard }
+          : (mockSettings.guard ?? structuredClone(DEFAULT_GUARD_SETTINGS)),
+      };
+      persistMockSettings();
+      return structuredClone(mockSettings) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.CONFIG_SET_API_KEY: {
+      const apiKey = (args as { apiKey: string }).apiKey;
+      const saved = apiKey.trim().length > 0;
+      mockSettings = {
+        ...mockSettings,
+        llm: { ...mockSettings.llm, hasApiKey: saved },
+      };
+      persistMockSettings();
+      return saved as CommandContractMap[K]['result'];
+    }
+
+    default:
+      return undefined as CommandContractMap[K]['result'];
+  }
+}
+
+// ============================================================================
+// Strongly-Typed Public IPC Bridge API
+// ============================================================================
+
+export async function invokeCommand<K extends CommandName>(
+  cmd: K,
+  ...argsList: Record<string, never> extends CommandContractMap[K]['args']
+    ? [args?: CommandContractMap[K]['args']]
+    : [args: CommandContractMap[K]['args']]
+): Promise<CommandContractMap[K]['result']> {
+  const args = argsList[0] as CommandContractMap[K]['args'] | undefined;
+  if (!isTauriRuntime()) {
+    return handleMockCommand(cmd, args);
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<CommandContractMap[K]['result']>(cmd, args as Record<string, unknown> | undefined);
+}
+
+export async function listenEvent<K extends EventName>(
+  event: K,
+  handler: (payload: EventPayloadMap[K]) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen<EventPayloadMap[K]>(event, (ev) => {
+      handler(ev.payload);
+    });
+  }
+
+  return subscribeLocalEvent(event, (payload) => {
+    handler(payload as EventPayloadMap[K]);
+  });
+}
+
+// ============================================================================
+// Typed Convenience Wrappers (Strictly backed by COMMANDS registry)
+// ============================================================================
+
+export async function openSettingsWindow(): Promise<void> {
+  await invokeCommand(COMMANDS.OPEN_SETTINGS_WINDOW);
+}
+
+export async function getMediaSnapshot(): Promise<MediaSnapshot | null> {
+  try {
+    return await invokeCommand(COMMANDS.MEDIA_GET_SNAPSHOT);
+  } catch {
+    return null;
+  }
+}
+
+export async function listAgentTasks(): Promise<AgentTaskState[]> {
+  try {
+    return await invokeCommand(COMMANDS.AGENT_LIST_TASKS);
+  } catch {
+    return [];
+  }
+}
+
+/** Helpers for Demo Sandbox to keep browser mock state synchronized */
+export function setMockMediaState(snapshot: MediaSnapshot | null): void {
+  mockMedia = snapshot;
+}
+
+export function setMockAvState(av: AvDeviceState): void {
+  mockAvState = av;
+}
+
+export function setMockForegroundContext(ctx: ForegroundContext): void {
+  mockContext = ctx;
+}
+
+export function pushMockClipboardItem(item: ClipboardItem): void {
+  mockClipboard = [item, ...mockClipboard.filter((c) => c.id !== item.id)];
+}
+
+export function upsertMockAgentTask(task: AgentTaskState): void {
+  const idx = mockTasks.findIndex((t) => t.taskId === task.taskId);
+  if (idx >= 0) {
+    mockTasks = [...mockTasks.slice(0, idx), task, ...mockTasks.slice(idx + 1)];
+  } else {
+    mockTasks = [task, ...mockTasks];
+  }
+}

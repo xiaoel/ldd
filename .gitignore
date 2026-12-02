@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+target/
+src-tauri/target/
+
+# Local SQLite databases & runtime auth files
+*.db
+*.db-*
+*.db-wal
+*.db-shm
+mcp-auth.json
+
+# Environment & local secrets
+.env
+.env.local
+*.local
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.log

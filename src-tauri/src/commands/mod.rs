@@ -1,0 +1,850 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tracing::{info, warn};
+
+use crate::models::{
+    today_start_millis, AgentTaskState, AppSettings, ApprovalDecision, AvDeviceState, CalendarEvent,
+    ClipboardItem, DailyStatsSummary, DisplayMetrics, ForegroundContext, GuardIngestPayload,
+    GuardMessage, GuardMessagePriority, GuardSummaryResponse, HitRect, McpConnectionInfo,
+    MediaCommand, MediaControlAction, MediaSnapshot, PartialAppSettings, QuickAskRequest,
+    QuickAskResponse, ShelfItem, SkillExecuteResponse, SkillExportResult, SkillImportResult,
+    SkillManifest, SystemMetrics, TeleprompterAssistMode, TeleprompterAssistResponse,
+    TeleprompterScriptPayload,
+};
+use crate::state::AppState;
+
+fn island_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
+    app.get_webview_window("island")
+        .ok_or_else(|| "Main 'island' window not found".to_string())
+}
+
+// ============================================================================
+// Window, Geometry & Hit-Testing
+// ============================================================================
+
+#[tauri::command]
+pub fn sync_hit_rects(rects: Vec<HitRect>, state: State<'_, AppState>) {
+    state.hit_test.update_rects(rects);
+}
+
+#[tauri::command]
+pub fn set_island_interaction_hidden(
+    hidden: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.hit_test.set_interaction_hidden(hidden);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_island_focusable(
+    focusable: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let win = island_window(&app)?;
+    state.platform.set_window_focusable(&win, focusable)
+}
+
+#[tauri::command]
+pub fn set_capture_excluded(
+    excluded: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let win = island_window(&app)?;
+    state.platform.set_capture_excluded(&win, excluded)
+}
+
+#[tauri::command]
+pub fn get_display_metrics(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DisplayMetrics, String> {
+    let win = island_window(&app)?;
+    let settings = state.storage.load_settings();
+    state.platform.get_display_metrics(
+        &win,
+        settings.layout.display_index,
+        settings.layout.top_offset_px,
+    )
+}
+
+// ============================================================================
+// Media Control (M02)
+// ============================================================================
+
+#[tauri::command]
+pub async fn media_get_snapshot(state: State<'_, AppState>) -> Result<Option<MediaSnapshot>, String> {
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || platform.get_media_snapshot())
+        .await
+        .map_err(|e| format!("Failed to query media snapshot: {e}"))
+}
+
+#[tauri::command]
+pub async fn media_control(
+    action: MediaControlAction,
+    value: Option<f64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || platform.send_media_command(MediaCommand { action, value }))
+        .await
+        .map_err(|e| format!("Media control task failed: {e}"))?
+}
+
+// ============================================================================
+// AirShelf (M03)
+// ============================================================================
+
+#[tauri::command]
+pub fn shelf_list(state: State<'_, AppState>) -> Result<Vec<ShelfItem>, String> {
+    state.shelf.list()
+}
+
+#[tauri::command]
+pub fn shelf_add_items(
+    paths: Option<Vec<String>>,
+    text: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ShelfItem>, String> {
+    state.shelf.add_items(paths, text)
+}
+
+#[tauri::command]
+pub fn shelf_remove_item(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.shelf.remove_item(&id)
+}
+
+#[tauri::command]
+pub fn shelf_clear(state: State<'_, AppState>) -> Result<(), String> {
+    state.shelf.clear()
+}
+
+#[tauri::command]
+pub async fn shelf_pack_zip(
+    ids: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<ShelfItem, String> {
+    let shelf = state.shelf.clone();
+    tokio::task::spawn_blocking(move || shelf.pack_zip(&ids))
+        .await
+        .map_err(|e| format!("ZIP packaging task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn shelf_start_drag(
+    ids: Vec<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let win = island_window(&app)?;
+    let paths = state.shelf.resolve_existing_paths(&ids)?;
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || platform.start_file_drag(&win, paths))
+        .await
+        .map_err(|e| format!("File drag task failed: {e}"))?
+}
+
+// ============================================================================
+// Magic Slot Skills (M04)
+// ============================================================================
+
+#[tauri::command]
+pub fn skill_list(
+    mime_type: Option<String>,
+    state: State<'_, AppState>,
+) -> Vec<SkillManifest> {
+    state.skills.list(mime_type.as_deref())
+}
+
+#[tauri::command]
+pub async fn skill_execute(
+    skill_id: String,
+    inputs: Vec<ShelfItem>,
+    state: State<'_, AppState>,
+) -> Result<SkillExecuteResponse, String> {
+    let paste_target_window_id = state.platform.get_foreground_window_id();
+    state
+        .skills
+        .execute(skill_id, inputs, paste_target_window_id)
+}
+
+#[tauri::command]
+pub fn skill_upsert(
+    manifest: SkillManifest,
+    state: State<'_, AppState>,
+) -> Result<SkillManifest, String> {
+    state.skills.upsert_skill(manifest)
+}
+
+#[tauri::command]
+pub fn skill_delete(skill_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.skills.delete_skill(&skill_id)
+}
+
+#[tauri::command]
+pub fn skill_export_code(
+    skill_id: String,
+    state: State<'_, AppState>,
+) -> Result<SkillExportResult, String> {
+    state.skills.export_skill_code(&skill_id)
+}
+
+#[tauri::command]
+pub fn skill_import_code(
+    raw: String,
+    state: State<'_, AppState>,
+) -> Result<SkillImportResult, String> {
+    state.skills.import_skill_code(&raw)
+}
+
+#[tauri::command]
+pub fn stats_get_daily(state: State<'_, AppState>) -> Result<DailyStatsSummary, String> {
+    state.storage.get_daily_stats(today_start_millis())
+}
+
+// ============================================================================
+// AI Notification Guard (M13)
+// ============================================================================
+
+#[tauri::command]
+pub fn guard_list_messages(
+    priority: Option<GuardMessagePriority>,
+    unread_only: Option<bool>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<GuardMessage>, String> {
+    state
+        .guard
+        .list_messages(priority, unread_only.unwrap_or(false), limit)
+}
+
+#[tauri::command]
+pub fn guard_ingest_message(
+    source: String,
+    sender: Option<String>,
+    title: String,
+    body: String,
+    state: State<'_, AppState>,
+) -> Result<GuardMessage, String> {
+    state.guard.ingest_message(GuardIngestPayload {
+        source,
+        sender,
+        title,
+        body,
+    })
+}
+
+#[tauri::command]
+pub fn guard_mark_read(
+    ids: Option<Vec<String>>,
+    all: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.guard.mark_read(ids.as_deref(), all.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn guard_clear_messages(
+    read_only: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.guard.clear_messages(read_only.unwrap_or(false))
+}
+
+#[tauri::command]
+pub async fn guard_summarize_folded(
+    state: State<'_, AppState>,
+) -> Result<GuardSummaryResponse, String> {
+    state.guard.summarize_folded()
+}
+
+#[tauri::command]
+pub async fn guard_open_source(
+    source: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let target = source.trim().to_string();
+    if target.is_empty() {
+        return Err("消息来源为空".to_string());
+    }
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || platform.activate_app_by_name(&target))
+        .await
+        .map_err(|e| format!("Failed to activate source app: {e}"))?
+}
+
+// ============================================================================
+// Windows Parity: Autostart, Fullscreen Avoidance & Region Screenshot
+// ============================================================================
+
+const MAX_SCREENSHOT_PNG_BYTES: usize = 20 * 1024 * 1024;
+const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+pub(crate) fn validate_screenshot_png(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_SCREENSHOT_PNG_BYTES {
+        return Err("截图超过 20MB 上限，已拒绝保存".to_string());
+    }
+    if !bytes.starts_with(&PNG_MAGIC) {
+        return Err("截图数据不是有效的 PNG 图像".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_screenshot_png(png_base64: &str) -> Result<Vec<u8>, String> {
+    let payload = png_base64.trim();
+    let payload = payload
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(payload);
+    let bytes = BASE64_STANDARD
+        .decode(payload)
+        .map_err(|e| format!("截图 Base64 解码失败: {e}"))?;
+    validate_screenshot_png(&bytes)?;
+    Ok(bytes)
+}
+
+#[tauri::command]
+pub fn autostart_get(state: State<'_, AppState>) -> bool {
+    state.platform.is_autostart_enabled()
+}
+
+#[tauri::command]
+pub fn autostart_set(enabled: bool, state: State<'_, AppState>) -> Result<bool, String> {
+    state.platform.set_autostart(enabled)
+}
+
+#[tauri::command]
+pub async fn system_open_url(url: String, state: State<'_, AppState>) -> Result<(), String> {
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || platform.open_external_url(&url))
+        .await
+        .map_err(|e| format!("Failed to open URL: {e}"))?
+}
+
+#[tauri::command]
+pub fn screenshot_save_image(
+    png_base64: String,
+    thumb_data_url: Option<String>,
+    name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<ShelfItem, String> {
+    let png = decode_screenshot_png(&png_base64)?;
+    state
+        .shelf
+        .add_png_screenshot(name.as_deref(), png, thumb_data_url)
+}
+
+#[tauri::command]
+pub fn calendar_get_next(state: State<'_, AppState>) -> Option<CalendarEvent> {
+    state.calendar.next()
+}
+
+#[tauri::command]
+pub async fn calendar_refresh(
+    state: State<'_, AppState>,
+) -> Result<Option<CalendarEvent>, String> {
+    state.calendar.refresh().await
+}
+
+// ============================================================================
+// MCP / Agent Radar & Approval Gate (M05)
+// ============================================================================
+
+#[tauri::command]
+pub fn approval_respond(
+    request_id: String,
+    decision: ApprovalDecision,
+    note: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.mcp.respond_approval(&request_id, decision, note)
+}
+
+#[tauri::command]
+pub fn mcp_get_connection_info(state: State<'_, AppState>) -> McpConnectionInfo {
+    state.mcp.get_connection_info()
+}
+
+#[tauri::command]
+pub fn agent_list_tasks(state: State<'_, AppState>) -> Vec<AgentTaskState> {
+    state.mcp.list_tasks()
+}
+
+// ============================================================================
+// Stealth AI Teleprompter & AV Sensing (M06)
+// ============================================================================
+
+#[tauri::command]
+pub async fn av_get_device_state(state: State<'_, AppState>) -> Result<AvDeviceState, String> {
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || platform.get_av_device_state())
+        .await
+        .map_err(|e| format!("Failed to query AV device state: {e}"))
+}
+
+#[tauri::command]
+pub fn teleprompter_get_script(
+    state: State<'_, AppState>,
+) -> Result<TeleprompterScriptPayload, String> {
+    state.teleprompter.get_script()
+}
+
+#[tauri::command]
+pub fn teleprompter_save_script(
+    script: String,
+    context_notes: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .teleprompter
+        .save_script(TeleprompterScriptPayload {
+            script,
+            context_notes,
+        })
+}
+
+#[tauri::command]
+pub async fn teleprompter_ai_assist(
+    prompt: String,
+    context_notes: Option<String>,
+    mode: TeleprompterAssistMode,
+    state: State<'_, AppState>,
+) -> Result<TeleprompterAssistResponse, String> {
+    state.teleprompter.ai_assist(prompt, context_notes, mode)
+}
+
+// ============================================================================
+// Cyber Companion Activity (M07)
+// ============================================================================
+
+#[tauri::command]
+pub fn companion_reset_hydrate(state: State<'_, AppState>) {
+    state.companion.reset_hydrate();
+}
+
+// ============================================================================
+// System Telemetry (M08) & Foreground Context (M11)
+// ============================================================================
+
+#[tauri::command]
+pub fn system_get_metrics(state: State<'_, AppState>) -> SystemMetrics {
+    state.system_monitor.current_metrics()
+}
+
+#[tauri::command]
+pub async fn context_get_foreground(
+    state: State<'_, AppState>,
+) -> Result<Option<ForegroundContext>, String> {
+    let platform = state.platform.clone();
+    let live = tokio::task::spawn_blocking(move || platform.get_frontmost_context())
+        .await
+        .map_err(|e| format!("Failed to query foreground context: {e}"))?;
+
+    if let Some(ctx) = live {
+        if let Ok(mut guard) = state.last_foreground.lock() {
+            *guard = Some(ctx.clone());
+        }
+        return Ok(Some(ctx));
+    }
+
+    Ok(state
+        .last_foreground
+        .lock()
+        .ok()
+        .and_then(|g| g.clone()))
+}
+
+// ============================================================================
+// Privacy-Safe Clipboard History (M09)
+// ============================================================================
+
+#[tauri::command]
+pub fn clipboard_list(
+    query: Option<String>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ClipboardItem>, String> {
+    state.clipboard.list(query.as_deref(), limit)
+}
+
+#[tauri::command]
+pub fn clipboard_toggle_pin(
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<ClipboardItem, String> {
+    state.clipboard.toggle_pin(&id)
+}
+
+#[tauri::command]
+pub fn clipboard_delete_item(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    state.clipboard.delete_item(&id)
+}
+
+#[tauri::command]
+pub fn clipboard_clear(keep_pinned: Option<bool>, state: State<'_, AppState>) -> Result<(), String> {
+    state.clipboard.clear(keep_pinned.unwrap_or(true))
+}
+
+#[tauri::command]
+pub fn clipboard_get_sequence(state: State<'_, AppState>) -> Option<u32> {
+    state.platform.get_clipboard_sequence()
+}
+
+#[tauri::command]
+pub async fn clipboard_paste_item(
+    id: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let clipboard = state.clipboard.clone();
+    let text = tokio::task::spawn_blocking(move || {
+        let item = clipboard
+            .get_by_id(&id)?
+            .ok_or_else(|| format!("Clipboard item '{id}' not found"))?;
+        let text = item.full_text.unwrap_or(item.preview);
+        clipboard.write_text_suppressing_capture(&text)?;
+        Ok::<String, String>(text)
+    })
+    .await
+    .map_err(|e| format!("Clipboard lookup task failed: {e}"))??;
+    let _ = text;
+
+    if let Ok(win) = island_window(&app) {
+        let _ = state.platform.set_window_focusable(&win, false);
+    }
+    tokio::time::sleep(Duration::from_millis(45)).await;
+
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || platform.paste_to_previous_app(None))
+        .await
+        .map_err(|e| format!("Paste simulation task failed: {e}"))?
+}
+
+// ============================================================================
+// Global AI Quick Ask (M12)
+// ============================================================================
+
+#[tauri::command]
+pub async fn quick_ask_execute(
+    prompt: String,
+    include_clipboard: Option<bool>,
+    clipboard_text: Option<String>,
+    context_app: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<QuickAskResponse, String> {
+    state.quick_ask.execute(QuickAskRequest {
+        prompt,
+        include_clipboard,
+        clipboard_text,
+        context_app,
+    })
+}
+
+#[tauri::command]
+pub async fn quick_ask_paste_back(
+    text: String,
+    expected_window_id: Option<i64>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let clipboard = state.clipboard.clone();
+    tokio::task::spawn_blocking(move || clipboard.write_text_suppressing_capture(&text))
+        .await
+        .map_err(|e| format!("Clipboard write task failed: {e}"))??;
+
+    if let Ok(win) = island_window(&app) {
+        let _ = state.platform.set_window_focusable(&win, false);
+    }
+    tokio::time::sleep(Duration::from_millis(45)).await;
+
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || platform.paste_to_previous_app(expected_window_id))
+        .await
+        .map_err(|e| format!("Quick Ask paste-back task failed: {e}"))?
+}
+
+// ============================================================================
+// Configuration & OS Keyring
+// ============================================================================
+
+#[tauri::command]
+pub fn config_get(state: State<'_, AppState>) -> AppSettings {
+    let mut settings = state.storage.load_settings();
+    settings.mcp_port = state.mcp.current_port();
+    settings
+}
+
+#[tauri::command]
+pub fn config_update(
+    patch: PartialAppSettings,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    let mut settings = state.storage.load_settings();
+    let old_teleprompter_shortcut = settings.teleprompter_shortcut.clone();
+    let old_quick_ask_shortcut = settings.quick_ask_shortcut.clone();
+    let layout_changed = patch.layout.is_some();
+    let capture_changed = patch
+        .teleprompter
+        .as_ref()
+        .and_then(|t| t.exclude_from_capture);
+
+    settings.apply_patch(patch);
+
+    let tp_norm = settings.teleprompter_shortcut.trim().to_ascii_lowercase();
+    let qa_norm = settings.quick_ask_shortcut.trim().to_ascii_lowercase();
+    if !tp_norm.is_empty() && tp_norm == qa_norm {
+        return Err("隐形提词器与 AI 闪念快捷键不能相同，请设置不同的组合键".to_string());
+    }
+
+    let tp_changed = settings.teleprompter_shortcut != old_teleprompter_shortcut;
+    let qa_changed = settings.quick_ask_shortcut != old_quick_ask_shortcut;
+    let shortcuts_cross_swap = tp_changed
+        && qa_changed
+        && (settings
+            .teleprompter_shortcut
+            .eq_ignore_ascii_case(&old_quick_ask_shortcut)
+            || settings
+                .quick_ask_shortcut
+                .eq_ignore_ascii_case(&old_teleprompter_shortcut));
+
+    let rollback_shortcuts = |app_ref: &AppHandle,
+                              cur_tp: &str,
+                              cur_qa: &str,
+                              events: crate::events::EventBus| {
+        let _ = crate::rebind_teleprompter_shortcut(app_ref, Some(cur_tp), "", events.clone());
+        let _ = crate::rebind_quick_ask_shortcut(app_ref, Some(cur_qa), "", events.clone());
+        let _ = crate::rebind_teleprompter_shortcut(
+            app_ref,
+            None,
+            &old_teleprompter_shortcut,
+            events.clone(),
+        );
+        let _ = crate::rebind_quick_ask_shortcut(app_ref, None, &old_quick_ask_shortcut, events);
+    };
+
+    if shortcuts_cross_swap {
+        let _ = crate::rebind_teleprompter_shortcut(
+            &app,
+            Some(&old_teleprompter_shortcut),
+            "",
+            state.events.clone(),
+        );
+        let _ = crate::rebind_quick_ask_shortcut(
+            &app,
+            Some(&old_quick_ask_shortcut),
+            "",
+            state.events.clone(),
+        );
+        if let Err(err) = crate::rebind_teleprompter_shortcut(
+            &app,
+            None,
+            &settings.teleprompter_shortcut,
+            state.events.clone(),
+        ) {
+            rollback_shortcuts(&app, "", "", state.events.clone());
+            return Err(err);
+        }
+        if let Err(err) = crate::rebind_quick_ask_shortcut(
+            &app,
+            None,
+            &settings.quick_ask_shortcut,
+            state.events.clone(),
+        ) {
+            rollback_shortcuts(
+                &app,
+                &settings.teleprompter_shortcut,
+                "",
+                state.events.clone(),
+            );
+            return Err(err);
+        }
+    } else {
+        if tp_changed {
+            crate::rebind_teleprompter_shortcut(
+                &app,
+                Some(&old_teleprompter_shortcut),
+                &settings.teleprompter_shortcut,
+                state.events.clone(),
+            )?;
+        }
+
+        if qa_changed {
+            if let Err(err) = crate::rebind_quick_ask_shortcut(
+                &app,
+                Some(&old_quick_ask_shortcut),
+                &settings.quick_ask_shortcut,
+                state.events.clone(),
+            ) {
+                if tp_changed {
+                    let _ = crate::rebind_teleprompter_shortcut(
+                        &app,
+                        Some(&settings.teleprompter_shortcut),
+                        &old_teleprompter_shortcut,
+                        state.events.clone(),
+                    );
+                }
+                return Err(err);
+            }
+        }
+    }
+
+    if let Err(err) = state.storage.save_settings(&settings) {
+        if tp_changed || qa_changed {
+            rollback_shortcuts(
+                &app,
+                &settings.teleprompter_shortcut,
+                &settings.quick_ask_shortcut,
+                state.events.clone(),
+            );
+        }
+        return Err(err);
+    }
+    settings.llm.has_api_key = state.storage.has_llm_api_key();
+    settings.mcp_port = state.mcp.current_port();
+
+    if let Ok(win) = island_window(&app) {
+        if layout_changed {
+            if let Err(err) = state.platform.configure_island_window(
+                &win,
+                settings.layout.display_index,
+                settings.layout.top_offset_px,
+            ) {
+                warn!(error = %err, "Failed to re-apply layout settings to island window");
+            } else {
+                state.hit_test.invalidate_geometry_cache();
+            }
+        }
+        if let Some(excluded) = capture_changed {
+            if let Err(err) = state.platform.set_capture_excluded(&win, excluded) {
+                warn!(error = %err, "Failed to update capture exclusion flag");
+            }
+        }
+    }
+
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn config_set_api_key(api_key: String, state: State<'_, AppState>) -> Result<bool, String> {
+    state.storage.set_llm_api_key(&api_key)
+}
+
+// ============================================================================
+// Settings Native Window
+// ============================================================================
+
+static SETTINGS_OPENING: AtomicBool = AtomicBool::new(false);
+
+struct SettingsOpeningGuard;
+
+impl Drop for SettingsOpeningGuard {
+    fn drop(&mut self) {
+        SETTINGS_OPENING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn focus_settings_window(win: &tauri::WebviewWindow) {
+    let _ = win.unminimize();
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+#[tauri::command]
+pub async fn open_settings_window(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_or_focus_settings(&app))
+        .await
+        .map_err(|e| format!("Failed to join settings window task: {e}"))?
+}
+
+pub fn open_or_focus_settings(app: &AppHandle) -> Result<(), String> {
+    if let Some(existing) = app.get_webview_window("settings") {
+        focus_settings_window(&existing);
+        return Ok(());
+    }
+
+    if SETTINGS_OPENING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let _guard = SettingsOpeningGuard;
+
+    if let Some(existing) = app.get_webview_window("settings") {
+        focus_settings_window(&existing);
+        return Ok(());
+    }
+
+    let settings_url = WebviewUrl::App("index.html?view=settings".into());
+
+    let builder = WebviewWindowBuilder::new(app, "settings", settings_url)
+        .title("IslandAI 设置")
+        .inner_size(760.0, 580.0)
+        .min_inner_size(640.0, 480.0)
+        .center()
+        .decorations(true)
+        .transparent(false)
+        .background_color(tauri::window::Color(11, 12, 14, 255))
+        .resizable(true)
+        .visible(true)
+        .focused(true)
+        .initialization_script("window.__ISLAND_SETTINGS__ = true;")
+        .on_page_load(|window, payload| {
+            info!(
+                label = window.label(),
+                event = ?payload.event(),
+                url = %payload.url(),
+                "Settings window page load"
+            );
+        });
+
+    let started = Instant::now();
+    info!(
+        thread = ?std::thread::current().id(),
+        "Building settings window"
+    );
+
+    let win = builder
+        .build()
+        .map_err(|e| format!("Failed to open settings window: {e}"))?;
+
+    info!(
+        elapsed_ms = started.elapsed().as_millis(),
+        url = ?win.url(),
+        "Settings window built successfully"
+    );
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG_HEADER: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+    #[test]
+    fn decodes_png_with_and_without_data_url_prefix() {
+        let encoded = BASE64_STANDARD.encode(PNG_HEADER);
+        assert_eq!(decode_screenshot_png(&encoded).unwrap(), PNG_HEADER);
+
+        let data_url = format!("data:image/png;base64,{encoded}");
+        assert_eq!(decode_screenshot_png(&data_url).unwrap(), PNG_HEADER);
+    }
+
+    #[test]
+    fn rejects_non_png_and_oversized_screenshot_payloads() {
+        let encoded = BASE64_STANDARD.encode(b"definitely not a png");
+        assert!(decode_screenshot_png(&encoded).is_err());
+
+        let oversized = vec![0u8; MAX_SCREENSHOT_PNG_BYTES + 1];
+        assert!(validate_screenshot_png(&oversized).is_err());
+        assert!(validate_screenshot_png(&PNG_HEADER).is_ok());
+    }
+}

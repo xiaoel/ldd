@@ -1,0 +1,1027 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use tracing::warn;
+
+use crate::models::{
+    AppSettings, ClipboardItem, ClipboardItemKind, DailyStatsSummary, GuardMessage,
+    GuardMessagePriority, ShelfItem, ShelfItemKind, SkillManifest, TeleprompterScriptPayload,
+};
+
+pub const KEYRING_SERVICE: &str = "ai.island.desktop";
+pub const KEYRING_LLM_API_KEY_ACCOUNT: &str = "llm_api_key";
+
+const DEFAULT_TELEPROMPTER_SCRIPT: &str = "\
+大家好，今天我来用 2 分钟向大家演示一下我们的核心进展。
+
+第一点，我们把最常用的跨软件流转和 AI 能力收拢到了屏幕顶部的悬浮胶囊中，全程不打断当前工作流。
+
+第二点，当后台 Agent 执行关键任务或请求高危权限时，灵动岛会第一时间弹出安全审批闸门，让 AI 始终在可控范围内运行。
+
+第三点，我现在看到的这份提词稿启用了系统级防录屏隐身保护，大家在共享屏幕里完全看不到它，而我可以始终自然地看着摄像头和大家交流。
+
+如果大家对某个细节感兴趣，欢迎随时提问，我们可以直接现场演示。";
+
+const DEFAULT_TELEPROMPTER_CONTEXT_NOTES: &str =
+    "场景：产品演示 / 线上汇报\n关键词：零打断交互、MCP 安全审批、防录屏隐形提词器\n目标：语速自然稳定，多与镜头保持眼神交流";
+
+#[derive(Debug, Clone)]
+pub struct ApprovalLogEntry {
+    pub request_id: String,
+    pub task_id: String,
+    pub source: String,
+    pub risk: String,
+    pub action_title: String,
+    pub payload_preview: String,
+    pub decision: String,
+    pub note: Option<String>,
+    pub created_at: i64,
+    pub decided_at: i64,
+}
+
+#[derive(Clone)]
+pub struct Storage {
+    conn: Arc<Mutex<Connection>>,
+    data_dir: PathBuf,
+    has_api_key_cache: Arc<AtomicBool>,
+}
+
+impl Storage {
+    pub fn open(data_dir: PathBuf) -> Result<Self, String> {
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|e| format!("Failed to create app data directory: {e}"))?;
+        let db_path = data_dir.join("island.db");
+        let conn = Connection::open(&db_path)
+            .map_err(|e| format!("Failed to open SQLite database at {}: {e}", db_path.display()))?;
+        let storage = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            data_dir,
+            has_api_key_cache: Arc::new(AtomicBool::new(false)),
+        };
+        storage.init_schema()?;
+        let initial_has_key = matches!(storage.get_llm_api_key(), Ok(Some(_)));
+        storage
+            .has_api_key_cache
+            .store(initial_has_key, Ordering::Relaxed);
+        Ok(storage)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory(data_dir: PathBuf) -> Result<Self, String> {
+        std::fs::create_dir_all(&data_dir)
+            .map_err(|e| format!("Failed to create test data dir: {e}"))?;
+        let conn =
+            Connection::open_in_memory().map_err(|e| format!("Failed to open in-memory db: {e}"))?;
+        let storage = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            data_dir,
+            has_api_key_cache: Arc::new(AtomicBool::new(false)),
+        };
+        storage.init_schema()?;
+        Ok(storage)
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn shelf_cache_dir(&self) -> PathBuf {
+        let dir = self.data_dir.join("shelf_cache");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn init_schema(&self) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+
+            CREATE TABLE IF NOT EXISTS shelf_items (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                path TEXT,
+                preview_text TEXT,
+                thumb_base64 TEXT,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS skills (
+                id TEXT PRIMARY KEY,
+                manifest_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS approval_logs (
+                request_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                source TEXT NOT NULL,
+                risk TEXT NOT NULL,
+                action_title TEXT NOT NULL,
+                payload_preview TEXT NOT NULL,
+                decision TEXT NOT NULL,
+                note TEXT,
+                created_at INTEGER NOT NULL,
+                decided_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS teleprompter_data (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                script TEXT NOT NULL,
+                context_notes TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS clipboard_history (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                preview TEXT NOT NULL,
+                full_text TEXT NOT NULL,
+                thumb_base64 TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_clipboard_created_at
+                ON clipboard_history (pinned DESC, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS guard_messages (
+                id TEXT PRIMARY KEY,
+                source TEXT NOT NULL,
+                sender TEXT,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                priority TEXT NOT NULL,
+                matched_keyword TEXT,
+                read INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_guard_created_at
+                ON guard_messages (created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS skill_run_logs (
+                id TEXT PRIMARY KEY,
+                skill_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_skill_run_created_at
+                ON skill_run_logs (created_at DESC);
+            ",
+        )
+        .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // Settings persistence (strictly excludes plaintext API keys)
+    // ------------------------------------------------------------------------
+
+    pub fn load_settings(&self) -> AppSettings {
+        let mut settings = self
+            .load_settings_raw()
+            .unwrap_or_default();
+        settings.llm.has_api_key = self.has_llm_api_key();
+        settings
+    }
+
+    fn load_settings_raw(&self) -> Result<AppSettings, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM settings WHERE key = 'app_settings'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to query settings: {e}"))?;
+
+        if let Some(json) = raw {
+            serde_json::from_str::<AppSettings>(&json)
+                .map_err(|e| format!("Failed to deserialize settings: {e}"))
+        } else {
+            Ok(AppSettings::default())
+        }
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<(), String> {
+        // Never persist runtime keyring flag or any secret into SQLite.
+        let mut sanitized = settings.clone();
+        sanitized.llm.has_api_key = false;
+
+        let json = serde_json::to_string(&sanitized)
+            .map_err(|e| format!("Failed to serialize settings: {e}"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO settings (key, value_json, updated_at)
+             VALUES ('app_settings', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![json, crate::models::now_millis()],
+        )
+        .map_err(|e| format!("Failed to save settings: {e}"))?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // OS Keyring API Key storage (with cached presence flag & graceful fallback)
+    // ------------------------------------------------------------------------
+
+    pub fn set_llm_api_key(&self, api_key: &str) -> Result<bool, String> {
+        let trimmed = api_key.trim();
+        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_LLM_API_KEY_ACCOUNT)
+            .map_err(|e| format!("OS keyring unavailable: {e}"))?;
+
+        if trimmed.is_empty() {
+            match entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {
+                    self.has_api_key_cache.store(false, Ordering::Relaxed);
+                    Ok(false)
+                }
+                Err(e) => Err(format!("Failed to clear API key from OS keyring: {e}")),
+            }
+        } else {
+            entry
+                .set_password(trimmed)
+                .map_err(|e| format!("Failed to store API key in OS keyring: {e}"))?;
+            self.has_api_key_cache.store(true, Ordering::Relaxed);
+            Ok(true)
+        }
+    }
+
+    pub fn get_llm_api_key(&self) -> Result<Option<String>, String> {
+        let entry = match keyring::Entry::new(KEYRING_SERVICE, KEYRING_LLM_API_KEY_ACCOUNT) {
+            Ok(e) => e,
+            Err(e) => {
+                warn!(error = %e, "OS keyring unavailable when reading API key");
+                return Err(format!("OS keyring unavailable: {e}"));
+            }
+        };
+
+        match entry.get_password() {
+            Ok(secret) if !secret.trim().is_empty() => Ok(Some(secret)),
+            Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => {
+                warn!(error = %e, "Failed to read API key from OS keyring");
+                Err(format!("Failed to read API key from OS keyring: {e}"))
+            }
+        }
+    }
+
+    pub fn has_llm_api_key(&self) -> bool {
+        self.has_api_key_cache.load(Ordering::Relaxed)
+    }
+
+    // ------------------------------------------------------------------------
+    // Shelf items persistence
+    // ------------------------------------------------------------------------
+
+    fn map_shelf_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ShelfItem> {
+        let kind_str: String = row.get(1)?;
+        let path: Option<String> = row.get(3)?;
+        let missing = path
+            .as_ref()
+            .map(|p| !Path::new(p).exists())
+            .filter(|is_missing| *is_missing);
+        Ok(ShelfItem {
+            id: row.get(0)?,
+            kind: ShelfItemKind::from_db_str(&kind_str),
+            name: row.get(2)?,
+            path,
+            preview_text: row.get(4)?,
+            thumb_base64: row.get(5)?,
+            mime_type: row.get(6)?,
+            size_bytes: row.get::<_, i64>(7)?.max(0) as u64,
+            created_at: row.get(8)?,
+            missing,
+        })
+    }
+
+    pub fn list_shelf_items(&self) -> Result<Vec<ShelfItem>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, kind, name, path, preview_text, thumb_base64, mime_type, size_bytes, created_at
+                 FROM shelf_items
+                 ORDER BY created_at DESC",
+            )
+            .map_err(|e| format!("Failed to prepare shelf query: {e}"))?;
+
+        let rows = stmt
+            .query_map([], Self::map_shelf_row)
+            .map_err(|e| format!("Failed to read shelf items: {e}"))?;
+
+        let mut items = Vec::new();
+        for item in rows {
+            items.push(item.map_err(|e| format!("Failed to map shelf row: {e}"))?);
+        }
+        Ok(items)
+    }
+
+    pub fn get_shelf_item_by_id(&self, id: &str) -> Result<Option<ShelfItem>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT id, kind, name, path, preview_text, thumb_base64, mime_type, size_bytes, created_at
+             FROM shelf_items
+             WHERE id = ?1",
+            params![id],
+            Self::map_shelf_row,
+        )
+        .optional()
+        .map_err(|e| format!("Failed to query shelf item by id: {e}"))
+    }
+
+    pub fn insert_shelf_item(&self, item: &ShelfItem) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO shelf_items
+             (id, kind, name, path, preview_text, thumb_base64, mime_type, size_bytes, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                item.id,
+                item.kind.as_str(),
+                item.name,
+                item.path,
+                item.preview_text,
+                item.thumb_base64,
+                item.mime_type,
+                item.size_bytes as i64,
+                item.created_at
+            ],
+        )
+        .map_err(|e| format!("Failed to insert shelf item: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_shelf_items_by_ids(&self, ids: &[String]) -> Result<Vec<ShelfItem>, String> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = (1..=ids.len())
+            .map(|idx| format!("?{idx}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, kind, name, path, preview_text, thumb_base64, mime_type, size_bytes, created_at
+             FROM shelf_items
+             WHERE id IN ({placeholders})
+             ORDER BY created_at DESC"
+        );
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("Failed to prepare shelf IN query: {e}"))?;
+        let rows = stmt
+            .query_map(params_from_iter(ids.iter()), Self::map_shelf_row)
+            .map_err(|e| format!("Failed to query shelf items by ids: {e}"))?;
+
+        let mut items = Vec::new();
+        for item in rows {
+            items.push(item.map_err(|e| format!("Failed to map shelf row: {e}"))?);
+        }
+        Ok(items)
+    }
+
+    pub fn remove_shelf_item(&self, id: &str) -> Result<Option<String>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let path: Option<String> = conn
+            .query_row("SELECT path FROM shelf_items WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|e| format!("Failed to lookup shelf item: {e}"))?;
+
+        conn.execute("DELETE FROM shelf_items WHERE id = ?1", params![id])
+            .map_err(|e| format!("Failed to delete shelf item: {e}"))?;
+        Ok(path)
+    }
+
+    pub fn clear_shelf_items(&self) -> Result<Vec<String>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT path FROM shelf_items WHERE path IS NOT NULL")
+            .map_err(|e| format!("Failed to prepare shelf clear query: {e}"))?;
+        let paths: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .map_err(|e| format!("Failed to query shelf paths: {e}"))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+
+        conn.execute("DELETE FROM shelf_items", [])
+            .map_err(|e| format!("Failed to clear shelf items: {e}"))?;
+        Ok(paths)
+    }
+
+    // ------------------------------------------------------------------------
+    // Custom skills persistence
+    // ------------------------------------------------------------------------
+
+    pub fn list_custom_skills(&self) -> Result<Vec<SkillManifest>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT manifest_json FROM skills ORDER BY updated_at DESC")
+            .map_err(|e| format!("Failed to prepare skills query: {e}"))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("Failed to query skills: {e}"))?;
+
+        let mut manifests = Vec::new();
+        for json_res in rows.flatten() {
+            if let Ok(manifest) = serde_json::from_str::<SkillManifest>(&json_res) {
+                manifests.push(manifest);
+            }
+        }
+        Ok(manifests)
+    }
+
+    pub fn upsert_custom_skill(&self, manifest: &SkillManifest) -> Result<(), String> {
+        let json = serde_json::to_string(manifest)
+            .map_err(|e| format!("Failed to serialize skill manifest: {e}"))?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO skills (id, manifest_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET manifest_json = excluded.manifest_json, updated_at = excluded.updated_at",
+            params![manifest.id, json, crate::models::now_millis()],
+        )
+        .map_err(|e| format!("Failed to save skill: {e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_custom_skill(&self, skill_id: &str) -> Result<bool, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let deleted = conn
+            .execute("DELETE FROM skills WHERE id = ?1", params![skill_id])
+            .map_err(|e| format!("Failed to delete custom skill: {e}"))?;
+        Ok(deleted > 0)
+    }
+
+    pub fn record_skill_run(&self, skill_id: &str) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO skill_run_logs (id, skill_id, created_at) VALUES (?1, ?2, ?3)",
+            params![
+                uuid::Uuid::new_v4().to_string(),
+                skill_id,
+                crate::models::now_millis()
+            ],
+        )
+        .map_err(|e| format!("Failed to record skill run: {e}"))?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // MCP Approval Audit Logs
+    // ------------------------------------------------------------------------
+
+    pub fn insert_approval_log(&self, entry: &ApprovalLogEntry) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO approval_logs
+             (request_id, task_id, source, risk, action_title, payload_preview, decision, note, created_at, decided_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                entry.request_id,
+                entry.task_id,
+                entry.source,
+                entry.risk,
+                entry.action_title,
+                entry.payload_preview,
+                entry.decision,
+                entry.note,
+                entry.created_at,
+                entry.decided_at
+            ],
+        )
+        .map_err(|e| format!("Failed to insert approval log: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn count_approval_logs(&self) -> Result<i64, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.query_row("SELECT COUNT(*) FROM approval_logs", [], |r| r.get(0))
+            .map_err(|e| format!("Failed to count approval logs: {e}"))
+    }
+
+    // ------------------------------------------------------------------------
+    // Stealth Teleprompter Script Persistence (M06)
+    // ------------------------------------------------------------------------
+
+    pub fn load_teleprompter_script(&self) -> Result<TeleprompterScriptPayload, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let row = conn
+            .query_row(
+                "SELECT script, context_notes FROM teleprompter_data WHERE id = 1",
+                [],
+                |r| {
+                    Ok(TeleprompterScriptPayload {
+                        script: r.get(0)?,
+                        context_notes: r.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("Failed to load teleprompter script: {e}"))?;
+
+        Ok(row.unwrap_or_else(|| TeleprompterScriptPayload {
+            script: DEFAULT_TELEPROMPTER_SCRIPT.to_string(),
+            context_notes: DEFAULT_TELEPROMPTER_CONTEXT_NOTES.to_string(),
+        }))
+    }
+
+    pub fn save_teleprompter_script(
+        &self,
+        payload: &TeleprompterScriptPayload,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT INTO teleprompter_data (id, script, context_notes, updated_at)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+               script = excluded.script,
+               context_notes = excluded.context_notes,
+               updated_at = excluded.updated_at",
+            params![payload.script, payload.context_notes, crate::models::now_millis()],
+        )
+        .map_err(|e| format!("Failed to save teleprompter script: {e}"))?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // Privacy-Safe Clipboard History (M09)
+    // ------------------------------------------------------------------------
+
+    fn map_clipboard_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClipboardItem> {
+        let kind_str: String = row.get(1)?;
+        let pinned_int: i64 = row.get(5)?;
+        Ok(ClipboardItem {
+            id: row.get(0)?,
+            kind: ClipboardItemKind::from_db_str(&kind_str),
+            preview: row.get(2)?,
+            full_text: Some(row.get(3)?),
+            thumb_base64: row.get(4)?,
+            pinned: pinned_int != 0,
+            created_at: row.get(6)?,
+        })
+    }
+
+    /// Inserts a new clipboard entry or bumps the timestamp of an existing identical `full_text`
+    /// record, then prunes unpinned history to keep at most `max_unpinned` rows.
+    pub fn upsert_clipboard_entry(
+        &self,
+        new_id: &str,
+        kind: ClipboardItemKind,
+        preview: &str,
+        full_text: &str,
+        created_at: i64,
+        max_unpinned: usize,
+    ) -> Result<ClipboardItem, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+
+        let existing: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT id, pinned FROM clipboard_history WHERE full_text = ?1 LIMIT 1",
+                params![full_text],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to check existing clipboard item: {e}"))?;
+
+        let item = if let Some((existing_id, pinned_int)) = existing {
+            conn.execute(
+                "UPDATE clipboard_history
+                 SET kind = ?2, preview = ?3, created_at = ?4
+                 WHERE id = ?1",
+                params![existing_id, kind.as_str(), preview, created_at],
+            )
+            .map_err(|e| format!("Failed to bump clipboard item timestamp: {e}"))?;
+            ClipboardItem {
+                id: existing_id,
+                kind,
+                preview: preview.to_string(),
+                full_text: Some(full_text.to_string()),
+                thumb_base64: None,
+                pinned: pinned_int != 0,
+                created_at,
+            }
+        } else {
+            conn.execute(
+                "INSERT INTO clipboard_history
+                 (id, kind, preview, full_text, thumb_base64, pinned, created_at)
+                 VALUES (?1, ?2, ?3, ?4, NULL, 0, ?5)",
+                params![new_id, kind.as_str(), preview, full_text, created_at],
+            )
+            .map_err(|e| format!("Failed to insert clipboard item: {e}"))?;
+            ClipboardItem {
+                id: new_id.to_string(),
+                kind,
+                preview: preview.to_string(),
+                full_text: Some(full_text.to_string()),
+                thumb_base64: None,
+                pinned: false,
+                created_at,
+            }
+        };
+
+        conn.execute(
+            "DELETE FROM clipboard_history
+             WHERE pinned = 0 AND id NOT IN (
+                 SELECT id FROM clipboard_history
+                 WHERE pinned = 0
+                 ORDER BY created_at DESC
+                 LIMIT ?1
+             )",
+            params![max_unpinned as i64],
+        )
+        .map_err(|e| format!("Failed to prune clipboard history: {e}"))?;
+
+        Ok(item)
+    }
+
+    pub fn list_clipboard_items(
+        &self,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<ClipboardItem>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let capped = limit.clamp(1, 200) as i64;
+        let trimmed = query.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut items = Vec::new();
+        if let Some(q) = trimmed {
+            let escaped = q
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_");
+            let pattern = format!("%{escaped}%");
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, kind, preview, full_text, thumb_base64, pinned, created_at
+                     FROM clipboard_history
+                     WHERE full_text LIKE ?1 ESCAPE '\\' OR preview LIKE ?1 ESCAPE '\\'
+                     ORDER BY pinned DESC, created_at DESC
+                     LIMIT ?2",
+                )
+                .map_err(|e| format!("Failed to prepare clipboard search: {e}"))?;
+            let rows = stmt
+                .query_map(params![pattern, capped], Self::map_clipboard_row)
+                .map_err(|e| format!("Failed to search clipboard history: {e}"))?;
+            for row in rows {
+                items.push(row.map_err(|e| format!("Failed to map clipboard row: {e}"))?);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, kind, preview, full_text, thumb_base64, pinned, created_at
+                     FROM clipboard_history
+                     ORDER BY pinned DESC, created_at DESC
+                     LIMIT ?1",
+                )
+                .map_err(|e| format!("Failed to prepare clipboard list: {e}"))?;
+            let rows = stmt
+                .query_map(params![capped], Self::map_clipboard_row)
+                .map_err(|e| format!("Failed to list clipboard history: {e}"))?;
+            for row in rows {
+                items.push(row.map_err(|e| format!("Failed to map clipboard row: {e}"))?);
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn get_clipboard_item_by_id(&self, id: &str) -> Result<Option<ClipboardItem>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.query_row(
+            "SELECT id, kind, preview, full_text, thumb_base64, pinned, created_at
+             FROM clipboard_history
+             WHERE id = ?1",
+            params![id],
+            Self::map_clipboard_row,
+        )
+        .optional()
+        .map_err(|e| format!("Failed to lookup clipboard item: {e}"))
+    }
+
+    pub fn toggle_clipboard_pin(&self, id: &str) -> Result<ClipboardItem, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let changed = conn
+            .execute(
+                "UPDATE clipboard_history SET pinned = CASE WHEN pinned = 0 THEN 1 ELSE 0 END WHERE id = ?1",
+                params![id],
+            )
+            .map_err(|e| format!("Failed to toggle clipboard pin: {e}"))?;
+        if changed == 0 {
+            return Err(format!("Clipboard item '{id}' not found"));
+        }
+        conn.query_row(
+            "SELECT id, kind, preview, full_text, thumb_base64, pinned, created_at
+             FROM clipboard_history
+             WHERE id = ?1",
+            params![id],
+            Self::map_clipboard_row,
+        )
+        .map_err(|e| format!("Failed to reload pinned clipboard item: {e}"))
+    }
+
+    pub fn delete_clipboard_item(&self, id: &str) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute("DELETE FROM clipboard_history WHERE id = ?1", params![id])
+            .map_err(|e| format!("Failed to delete clipboard item: {e}"))?;
+        Ok(())
+    }
+
+    pub fn clear_clipboard_history(&self, keep_pinned: bool) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        if keep_pinned {
+            conn.execute("DELETE FROM clipboard_history WHERE pinned = 0", [])
+        } else {
+            conn.execute("DELETE FROM clipboard_history", [])
+        }
+        .map_err(|e| format!("Failed to clear clipboard history: {e}"))?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // AI Notification Guard Messages (M13)
+    // ------------------------------------------------------------------------
+
+    fn map_guard_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GuardMessage> {
+        let priority_str: String = row.get(5)?;
+        let read_int: i64 = row.get(7)?;
+        let title: String = row.get(3)?;
+        let body: String = row.get(4)?;
+        Ok(GuardMessage {
+            id: row.get(0)?,
+            source: row.get(1)?,
+            sender: row.get(2)?,
+            summary: GuardMessage::derive_summary(&title, &body),
+            title,
+            body,
+            priority: GuardMessagePriority::from_db_str(&priority_str),
+            matched_keyword: row.get(6)?,
+            read: read_int != 0,
+            created_at: row.get(8)?,
+        })
+    }
+
+    pub fn insert_guard_message(
+        &self,
+        msg: &GuardMessage,
+        max_keep: usize,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO guard_messages
+             (id, source, sender, title, body, priority, matched_keyword, read, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                msg.id,
+                msg.source,
+                msg.sender,
+                msg.title,
+                msg.body,
+                msg.priority.as_str(),
+                msg.matched_keyword,
+                if msg.read { 1i64 } else { 0i64 },
+                msg.created_at,
+            ],
+        )
+        .map_err(|e| format!("Failed to insert guard message: {e}"))?;
+
+        conn.execute(
+            "DELETE FROM guard_messages
+             WHERE id NOT IN (
+                 SELECT id FROM guard_messages ORDER BY created_at DESC LIMIT ?1
+             )",
+            params![max_keep as i64],
+        )
+        .map_err(|e| format!("Failed to prune guard messages: {e}"))?;
+        Ok(())
+    }
+
+    pub fn list_guard_messages(
+        &self,
+        priority: Option<GuardMessagePriority>,
+        unread_only: bool,
+        limit: usize,
+    ) -> Result<Vec<GuardMessage>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let capped = limit.clamp(1, 200) as i64;
+
+        let mut sql = String::from(
+            "SELECT id, source, sender, title, body, priority, matched_keyword, read, created_at
+             FROM guard_messages",
+        );
+        let mut clauses = Vec::new();
+        if priority.is_some() {
+            clauses.push("priority = ?1");
+        }
+        if unread_only {
+            clauses.push("read = 0");
+        }
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        sql.push_str(" ORDER BY created_at DESC LIMIT ");
+        if priority.is_some() {
+            sql.push_str("?2");
+        } else {
+            sql.push_str("?1");
+        }
+
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| format!("Failed to prepare guard message query: {e}"))?;
+
+        let mut items = Vec::new();
+        if let Some(p) = priority {
+            let rows = stmt
+                .query_map(params![p.as_str(), capped], Self::map_guard_row)
+                .map_err(|e| format!("Failed to list guard messages: {e}"))?;
+            for row in rows {
+                items.push(row.map_err(|e| format!("Failed to map guard row: {e}"))?);
+            }
+        } else {
+            let rows = stmt
+                .query_map(params![capped], Self::map_guard_row)
+                .map_err(|e| format!("Failed to list guard messages: {e}"))?;
+            for row in rows {
+                items.push(row.map_err(|e| format!("Failed to map guard row: {e}"))?);
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn mark_guard_messages_read(
+        &self,
+        ids: Option<&[String]>,
+        all: bool,
+    ) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        if all {
+            conn.execute("UPDATE guard_messages SET read = 1 WHERE read = 0", [])
+                .map_err(|e| format!("Failed to mark all guard messages read: {e}"))?;
+            return Ok(());
+        }
+        if let Some(id_list) = ids {
+            if id_list.is_empty() {
+                return Ok(());
+            }
+            let placeholders = (1..=id_list.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!("UPDATE guard_messages SET read = 1 WHERE id IN ({placeholders})");
+            conn.execute(&sql, params_from_iter(id_list.iter()))
+                .map_err(|e| format!("Failed to mark guard messages read: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn clear_guard_messages(&self, read_only: bool) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        if read_only {
+            conn.execute("DELETE FROM guard_messages WHERE read = 1", [])
+        } else {
+            conn.execute("DELETE FROM guard_messages", [])
+        }
+        .map_err(|e| format!("Failed to clear guard messages: {e}"))?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // Daily Focus & AI Telemetry Report (M14)
+    // ------------------------------------------------------------------------
+
+    pub fn get_daily_stats(&self, day_start_ms: i64) -> Result<DailyStatsSummary, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+
+        let count_since = |sql: &str| -> Result<u64, String> {
+            conn.query_row(sql, params![day_start_ms], |r| r.get::<_, i64>(0))
+                .map(|v| v.max(0) as u64)
+                .map_err(|e| format!("Failed to query daily stat: {e}"))
+        };
+        let count_total = |sql: &str| -> Result<u64, String> {
+            conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+                .map(|v| v.max(0) as u64)
+                .map_err(|e| format!("Failed to query total stat: {e}"))
+        };
+
+        Ok(DailyStatsSummary {
+            skill_runs_today: count_since(
+                "SELECT COUNT(*) FROM skill_run_logs WHERE created_at >= ?1",
+            )?,
+            approvals_handled_today: count_since(
+                "SELECT COUNT(*) FROM approval_logs WHERE decided_at >= ?1",
+            )?,
+            folded_messages_today: count_since(
+                "SELECT COUNT(*) FROM guard_messages WHERE created_at >= ?1 AND priority = 'folded'",
+            )?,
+            urgent_alerts_today: count_since(
+                "SELECT COUNT(*) FROM guard_messages WHERE created_at >= ?1 AND priority = 'urgent'",
+            )?,
+            custom_skill_count: count_total("SELECT COUNT(*) FROM skills")?,
+            shelf_item_count: count_total("SELECT COUNT(*) FROM shelf_items")?,
+            clipboard_item_count: count_total("SELECT COUNT(*) FROM clipboard_history")?,
+        })
+    }
+}

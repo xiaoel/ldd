@@ -1,0 +1,1261 @@
+use serde::{Deserialize, Serialize};
+
+// ============================================================================
+// 1. Five-State Island Geometry & Hit-Testing
+// ============================================================================
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IslandMode {
+    Compact,
+    Split,
+    Expanded,
+    DragMorph,
+    Modal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HitRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl HitRect {
+    pub fn contains(&self, px: f64, py: f64) -> bool {
+        self.width > 0.0
+            && self.height > 0.0
+            && px >= self.x
+            && px <= self.x + self.width
+            && py >= self.y
+            && py <= self.y + self.height
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayMetrics {
+    pub display_id: String,
+    pub name: String,
+    pub screen_width: f64,
+    pub screen_height: f64,
+    pub scale_factor: f64,
+    pub safe_area_top: f64,
+    pub safe_area_bottom: f64,
+    pub has_notch: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notch_rect: Option<HitRect>,
+    pub canvas_origin_x: f64,
+    pub canvas_origin_y: f64,
+}
+
+// ============================================================================
+// 2. System Media Control (M02)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaSnapshot {
+    pub app_name: String,
+    pub title: String,
+    pub artist: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent_hex: Option<String>,
+    pub is_playing: bool,
+    pub position_sec: f64,
+    pub duration_sec: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lyric_line: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaControlAction {
+    PlayPause,
+    Next,
+    Prev,
+    Seek,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaCommand {
+    pub action: MediaControlAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+}
+
+// ============================================================================
+// 3. AirShelf Cross-App File Staging (M03)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShelfItemKind {
+    File,
+    Image,
+    Text,
+    Url,
+}
+
+impl ShelfItemKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Image => "image",
+            Self::Text => "text",
+            Self::Url => "url",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "image" => Self::Image,
+            "text" => Self::Text,
+            "url" => Self::Url,
+            _ => Self::File,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelfItem {
+    pub id: String,
+    pub kind: ShelfItemKind,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb_base64: Option<String>,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub created_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<bool>,
+}
+
+// ============================================================================
+// 4. Embedded MCP Server / Agent Radar & Approval Gate (M05)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStage {
+    Thinking,
+    RunningTool,
+    WaitingApproval,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTaskState {
+    pub task_id: String,
+    pub source: String,
+    pub title: String,
+    pub stage: AgentStage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_used: Option<u64>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalRisk {
+    Low,
+    Medium,
+    High,
+}
+
+impl ApprovalRisk {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalDecision {
+    Approve,
+    Deny,
+}
+
+impl ApprovalDecision {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRequest {
+    pub request_id: String,
+    pub task_id: String,
+    pub source: String,
+    pub risk: ApprovalRisk,
+    pub action_title: String,
+    pub payload_preview: String,
+    pub timeout_sec: u64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalExpiredPayload {
+    pub request_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpConnectionInfo {
+    pub port: u16,
+    pub token: String,
+    pub config_snippet: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_url: Option<String>,
+}
+
+// ============================================================================
+// 5. Magic Slot AI Skill Pipeline & `.island` Recipe Schema (M04 / M14)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillExecutorType {
+    LlmText,
+    LlmVision,
+    LocalTransform,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillModelTier {
+    Fast,
+    Default,
+    VisionDefault,
+    Reasoning,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillOutputMode {
+    TextCard,
+    FileShelf,
+    PasteBack,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillExecutor {
+    #[serde(rename = "type")]
+    pub executor_type: SkillExecutorType,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_tier: Option<SkillModelTier>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_prompt_template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transform_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillOutputConfig {
+    pub mode: SkillOutputMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_copy: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_paste_back: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillManifest {
+    #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    pub id: String,
+    pub version: String,
+    pub name: String,
+    pub icon: String,
+    pub description: String,
+    pub accept_mime: Vec<String>,
+    pub executor: SkillExecutor,
+    pub output: SkillOutputConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shareable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub builtin: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillExecutionStatus {
+    Running,
+    Completed,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillExecutionResult {
+    pub run_id: String,
+    pub skill_id: String,
+    pub status: SkillExecutionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_chunk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_files: Option<Vec<ShelfItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paste_target_window_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillExecuteResponse {
+    pub run_id: String,
+}
+
+// ============================================================================
+// 6. System Context, AV Device, HUD, Drag-Wake & Notifications
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppContextCategory {
+    Code,
+    Design,
+    Chat,
+    Docs,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForegroundContext {
+    pub app_name: String,
+    pub title: String,
+    pub category: AppContextCategory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvDeviceState {
+    pub camera_active: bool,
+    pub mic_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_app: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudKind {
+    Volume,
+    Brightness,
+    Bluetooth,
+    Battery,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HudEvent {
+    pub kind: HudKind,
+    pub value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DragWakePayload {
+    pub active: bool,
+    pub cursor_x: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropZone {
+    Shelf,
+    Magic,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeDropPayload {
+    pub paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    pub zone: DropZone,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationTone {
+    Info,
+    Good,
+    Warn,
+    Bad,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandNotificationPayload {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub tone: NotificationTone,
+    pub created_at: i64,
+}
+
+// ============================================================================
+// 6.1 Stealth AI Teleprompter (M06) & Cyber Companion Activity (M07)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeleprompterScriptPayload {
+    pub script: String,
+    pub context_notes: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeleprompterAssistMode {
+    AnswerPoints,
+    MeetingSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeleprompterAssistProgress {
+    pub run_id: String,
+    pub mode: TeleprompterAssistMode,
+    pub status: SkillExecutionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_chunk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shelf_item: Option<ShelfItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeleprompterAssistResponse {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeleprompterToggleSource {
+    Shortcut,
+    Tray,
+    Meeting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeleprompterTogglePayload {
+    pub source: TeleprompterToggleSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompanionActivityLevel {
+    Idle,
+    Active,
+    Flow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionActivityEvent {
+    pub level: CompanionActivityLevel,
+    pub continuous_active_mins: u32,
+    pub hydrate_suggested: bool,
+    pub updated_at: i64,
+}
+
+// ============================================================================
+// 6.2 System Telemetry HUD (M08), Clipboard (M09) & Global AI Quick Ask (M12)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemMetrics {
+    pub cpu_percent: f64,
+    pub mem_percent: f64,
+    pub net_down_kbps: f64,
+    pub net_up_kbps: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_muted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub battery_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_charging: Option<bool>,
+    pub updated_at: i64,
+}
+
+impl Default for SystemMetrics {
+    fn default() -> Self {
+        Self {
+            cpu_percent: 0.0,
+            mem_percent: 0.0,
+            net_down_kbps: 0.0,
+            net_up_kbps: 0.0,
+            volume_percent: None,
+            is_muted: None,
+            battery_percent: None,
+            is_charging: None,
+            updated_at: now_millis(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipboardItemKind {
+    Text,
+    Image,
+    Url,
+    Color,
+}
+
+impl ClipboardItemKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Image => "image",
+            Self::Url => "url",
+            Self::Color => "color",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "image" => Self::Image,
+            "url" => Self::Url,
+            "color" => Self::Color,
+            _ => Self::Text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardItem {
+    pub id: String,
+    pub kind: ClipboardItemKind,
+    pub preview: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub full_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb_base64: Option<String>,
+    pub pinned: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickAskRequest {
+    pub prompt: String,
+    #[serde(default)]
+    pub include_clipboard: Option<bool>,
+    #[serde(default)]
+    pub clipboard_text: Option<String>,
+    #[serde(default)]
+    pub context_app: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickAskProgress {
+    pub run_id: String,
+    pub status: SkillExecutionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_chunk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickAskResponse {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickAskToggleSource {
+    Shortcut,
+    Tray,
+    ContextAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickAskTogglePayload {
+    pub source: QuickAskToggleSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefill_prompt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_clipboard: Option<bool>,
+}
+
+// ============================================================================
+// 6.3 AI Notification Guard (M13) & Skill Workshop / Daily Stats (M14)
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GuardMessagePriority {
+    Urgent,
+    Folded,
+}
+
+impl GuardMessagePriority {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Urgent => "urgent",
+            Self::Folded => "folded",
+        }
+    }
+
+    pub fn from_db_str(s: &str) -> Self {
+        match s {
+            "urgent" => Self::Urgent,
+            _ => Self::Folded,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardMessage {
+    pub id: String,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub summary: String,
+    pub priority: GuardMessagePriority,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_keyword: Option<String>,
+    pub read: bool,
+    pub created_at: i64,
+}
+
+impl GuardMessage {
+    /// Derives a compact one-sentence summary for list rendering and notifications.
+    /// Collapses whitespace, prefers the title over the body, stops at the first sentence
+    /// terminator, and caps the result at 44 characters (plus an ellipsis).
+    pub fn derive_summary(title: &str, body: &str) -> String {
+        fn collapse_whitespace(raw: &str) -> String {
+            raw.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+
+        let title_norm = collapse_whitespace(title);
+        let body_norm = collapse_whitespace(body);
+        let source = if !title_norm.is_empty() {
+            title_norm
+        } else if !body_norm.is_empty() {
+            body_norm
+        } else {
+            return "新消息".to_string();
+        };
+
+        let first_sentence = source
+            .char_indices()
+            .find(|(_, ch)| matches!(ch, '。' | '！' | '？' | '!' | '?' | '；' | ';' | '\n'))
+            .map(|(idx, _)| source[..idx].trim().to_string())
+            .filter(|sentence| !sentence.is_empty())
+            .unwrap_or(source);
+
+        if first_sentence.chars().count() > 44 {
+            let mut truncated: String = first_sentence.chars().take(44).collect();
+            truncated.push('…');
+            truncated
+        } else {
+            first_sentence
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardSettings {
+    pub enabled: bool,
+    pub urgent_keywords: Vec<String>,
+    pub muted_sources: Vec<String>,
+    #[serde(default = "default_auto_summarize_count")]
+    pub auto_summarize_count: u32,
+}
+
+fn default_auto_summarize_count() -> u32 {
+    5
+}
+
+impl Default for GuardSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            urgent_keywords: vec![
+                "紧急".to_string(),
+                "线上故障".to_string(),
+                "崩溃".to_string(),
+                "P0".to_string(),
+                "老板".to_string(),
+                "审批".to_string(),
+                "宕机".to_string(),
+            ],
+            muted_sources: Vec::new(),
+            auto_summarize_count: 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialGuardSettings {
+    pub enabled: Option<bool>,
+    pub urgent_keywords: Option<Vec<String>>,
+    pub muted_sources: Option<Vec<String>>,
+    pub auto_summarize_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FullscreenState {
+    pub hidden: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardSummaryProgress {
+    pub run_id: String,
+    pub status: SkillExecutionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_chunk: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardSummaryResponse {
+    pub run_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardIngestPayload {
+    pub source: String,
+    #[serde(default)]
+    pub sender: Option<String>,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillExportResult {
+    pub skill_id: String,
+    pub share_code: String,
+    pub json_pretty: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillImportResult {
+    pub manifest: SkillManifest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renamed_from: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyStatsSummary {
+    pub skill_runs_today: u64,
+    pub approvals_handled_today: u64,
+    pub folded_messages_today: u64,
+    pub urgent_alerts_today: u64,
+    pub custom_skill_count: u64,
+    pub shelf_item_count: u64,
+    pub clipboard_item_count: u64,
+}
+
+// ============================================================================
+// 7. Application Settings (No Plaintext Secrets — API Keys Live in Keyring)
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmProviderSettings {
+    pub base_url: String,
+    pub default_model: String,
+    pub vision_model: String,
+    #[serde(default)]
+    pub has_api_key: bool,
+}
+
+impl Default for LlmProviderSettings {
+    fn default() -> Self {
+        Self {
+            base_url: "https://api.openai.com/v1".to_string(),
+            default_model: "gpt-4o-mini".to_string(),
+            vision_model: "gpt-4o".to_string(),
+            has_api_key: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandLayoutSettings {
+    pub display_index: usize,
+    pub top_offset_px: i32,
+    pub auto_hide_in_fullscreen: bool,
+    pub fullscreen_whitelist: Vec<String>,
+    pub show_lyrics: bool,
+    pub companion_preset: String,
+}
+
+impl Default for IslandLayoutSettings {
+    fn default() -> Self {
+        Self {
+            display_index: 0,
+            top_offset_px: 6,
+            auto_hide_in_fullscreen: true,
+            fullscreen_whitelist: vec![
+                "Code.exe".to_string(),
+                "Cursor.exe".to_string(),
+                "WindowsTerminal.exe".to_string(),
+            ],
+            show_lyrics: true,
+            companion_preset: "cat".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeleprompterSettings {
+    pub exclude_from_capture: bool,
+    pub auto_prompt_on_meeting: bool,
+    pub font_size_px: u32,
+    pub opacity: f32,
+    pub scroll_speed: f32,
+}
+
+impl Default for TeleprompterSettings {
+    fn default() -> Self {
+        Self {
+            exclude_from_capture: true,
+            auto_prompt_on_meeting: true,
+            font_size_px: 18,
+            opacity: 0.92,
+            scroll_speed: 1.0,
+        }
+    }
+}
+
+pub fn default_teleprompter_shortcut() -> String {
+    "Alt+Shift+T".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CalendarSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub ics_url: String,
+    #[serde(default = "default_calendar_refresh_minutes")]
+    pub refresh_minutes: u32,
+}
+
+fn default_calendar_refresh_minutes() -> u32 {
+    15
+}
+
+impl Default for CalendarSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ics_url: String::new(),
+            refresh_minutes: 15,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PartialCalendarSettings {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub ics_url: Option<String>,
+    #[serde(default)]
+    pub refresh_minutes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEvent {
+    pub id: String,
+    pub title: String,
+    pub start_at: i64,
+    pub end_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub join_url: Option<String>,
+    pub all_day: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub launch_at_startup: bool,
+    pub locale: String,
+    pub toggle_shortcut: String,
+    pub quick_ask_shortcut: String,
+    #[serde(default = "default_teleprompter_shortcut")]
+    pub teleprompter_shortcut: String,
+    pub mcp_port: u16,
+    pub llm: LlmProviderSettings,
+    pub layout: IslandLayoutSettings,
+    pub teleprompter: TeleprompterSettings,
+    #[serde(default)]
+    pub guard: GuardSettings,
+    #[serde(default)]
+    pub calendar: CalendarSettings,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            launch_at_startup: false,
+            locale: "zh-CN".to_string(),
+            toggle_shortcut: "Alt+Space".to_string(),
+            quick_ask_shortcut: "Alt+Shift+Space".to_string(),
+            teleprompter_shortcut: default_teleprompter_shortcut(),
+            mcp_port: 37421,
+            llm: LlmProviderSettings::default(),
+            layout: IslandLayoutSettings::default(),
+            teleprompter: TeleprompterSettings::default(),
+            guard: GuardSettings::default(),
+            calendar: CalendarSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialLlmProviderSettings {
+    pub base_url: Option<String>,
+    pub default_model: Option<String>,
+    pub vision_model: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialIslandLayoutSettings {
+    pub display_index: Option<usize>,
+    pub top_offset_px: Option<i32>,
+    pub auto_hide_in_fullscreen: Option<bool>,
+    pub fullscreen_whitelist: Option<Vec<String>>,
+    pub show_lyrics: Option<bool>,
+    pub companion_preset: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialTeleprompterSettings {
+    pub exclude_from_capture: Option<bool>,
+    pub auto_prompt_on_meeting: Option<bool>,
+    pub font_size_px: Option<u32>,
+    pub opacity: Option<f32>,
+    pub scroll_speed: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialAppSettings {
+    pub launch_at_startup: Option<bool>,
+    pub locale: Option<String>,
+    pub toggle_shortcut: Option<String>,
+    pub quick_ask_shortcut: Option<String>,
+    pub teleprompter_shortcut: Option<String>,
+    pub mcp_port: Option<u16>,
+    pub llm: Option<PartialLlmProviderSettings>,
+    pub layout: Option<PartialIslandLayoutSettings>,
+    pub teleprompter: Option<PartialTeleprompterSettings>,
+    pub guard: Option<PartialGuardSettings>,
+    pub calendar: Option<PartialCalendarSettings>,
+}
+
+impl AppSettings {
+    pub fn apply_patch(&mut self, patch: PartialAppSettings) {
+        if let Some(v) = patch.launch_at_startup {
+            self.launch_at_startup = v;
+        }
+        if let Some(v) = patch.locale {
+            self.locale = v;
+        }
+        if let Some(v) = patch.toggle_shortcut {
+            self.toggle_shortcut = v;
+        }
+        if let Some(v) = patch.quick_ask_shortcut {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.quick_ask_shortcut = trimmed.to_string();
+            }
+        }
+        if let Some(v) = patch.teleprompter_shortcut {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                self.teleprompter_shortcut = trimmed.to_string();
+            }
+        }
+        if let Some(v) = patch.mcp_port {
+            if v >= 1024 {
+                self.mcp_port = v;
+            }
+        }
+        if let Some(llm) = patch.llm {
+            if let Some(v) = llm.base_url {
+                self.llm.base_url = v;
+            }
+            if let Some(v) = llm.default_model {
+                self.llm.default_model = v;
+            }
+            if let Some(v) = llm.vision_model {
+                self.llm.vision_model = v;
+            }
+        }
+        if let Some(layout) = patch.layout {
+            if let Some(v) = layout.display_index {
+                self.layout.display_index = v;
+            }
+            if let Some(v) = layout.top_offset_px {
+                self.layout.top_offset_px = v.clamp(0, 64);
+            }
+            if let Some(v) = layout.auto_hide_in_fullscreen {
+                self.layout.auto_hide_in_fullscreen = v;
+            }
+            if let Some(v) = layout.fullscreen_whitelist {
+                self.layout.fullscreen_whitelist = v;
+            }
+            if let Some(v) = layout.show_lyrics {
+                self.layout.show_lyrics = v;
+            }
+            if let Some(v) = layout.companion_preset {
+                self.layout.companion_preset = v;
+            }
+        }
+        if let Some(tp) = patch.teleprompter {
+            if let Some(v) = tp.exclude_from_capture {
+                self.teleprompter.exclude_from_capture = v;
+            }
+            if let Some(v) = tp.auto_prompt_on_meeting {
+                self.teleprompter.auto_prompt_on_meeting = v;
+            }
+            if let Some(v) = tp.font_size_px {
+                self.teleprompter.font_size_px = v.clamp(12, 42);
+            }
+            if let Some(v) = tp.opacity {
+                self.teleprompter.opacity = v.clamp(0.2, 1.0);
+            }
+            if let Some(v) = tp.scroll_speed {
+                self.teleprompter.scroll_speed = v.clamp(0.2, 5.0);
+            }
+        }
+        if let Some(g) = patch.guard {
+            if let Some(v) = g.enabled {
+                self.guard.enabled = v;
+            }
+            if let Some(v) = g.urgent_keywords {
+                self.guard.urgent_keywords = v
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            if let Some(v) = g.muted_sources {
+                self.guard.muted_sources = v
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            if let Some(v) = g.auto_summarize_count {
+                self.guard.auto_summarize_count = v.clamp(1, 50);
+            }
+        }
+        if let Some(cal) = patch.calendar {
+            if let Some(v) = cal.enabled {
+                self.calendar.enabled = v;
+            }
+            if let Some(v) = cal.ics_url {
+                self.calendar.ics_url = v.trim().to_string();
+            }
+            if let Some(v) = cal.refresh_minutes {
+                self.calendar.refresh_minutes = v.clamp(5, 120);
+            }
+        }
+    }
+}
+
+pub fn now_millis() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub fn today_start_millis() -> i64 {
+    use chrono::TimeZone;
+    let now_local = chrono::Local::now();
+    let naive_midnight = now_local
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .unwrap_or_else(|| now_local.naive_local());
+    chrono::Local
+        .from_local_datetime(&naive_midnight)
+        .earliest()
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or_else(|| now_millis() - 24 * 3600 * 1000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derive_summary_prefers_short_title() {
+        assert_eq!(
+            GuardMessage::derive_summary("核心网关告警", "检测到 P0 线上故障。请立即排查"),
+            "核心网关告警"
+        );
+    }
+
+    #[test]
+    fn derive_summary_takes_first_sentence_of_body_with_collapsed_whitespace() {
+        assert_eq!(
+            GuardMessage::derive_summary(
+                "   ",
+                "  第一句话   有空格\n换行。第二句话不应出现"
+            ),
+            "第一句话 有空格 换行"
+        );
+        assert_eq!(
+            GuardMessage::derive_summary("", "截止时间是明天！请确认"),
+            "截止时间是明天"
+        );
+    }
+
+    #[test]
+    fn derive_summary_handles_empty_and_long_input() {
+        assert_eq!(GuardMessage::derive_summary("", "  "), "新消息");
+
+        let long_title = "很".repeat(60);
+        let summary = GuardMessage::derive_summary(&long_title, "");
+        assert_eq!(summary.chars().count(), 45);
+        assert!(summary.ends_with('…'));
+        assert!(summary.starts_with(&"很".repeat(44)));
+    }
+
+    #[test]
+    fn legacy_settings_without_calendar_deserialize_to_defaults() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value
+            .as_object_mut()
+            .expect("settings object")
+            .remove("calendar");
+
+        let parsed: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed.calendar, CalendarSettings::default());
+        assert!(!parsed.calendar.enabled);
+        assert!(parsed.calendar.ics_url.is_empty());
+        assert_eq!(parsed.calendar.refresh_minutes, 15);
+
+        let empty: CalendarSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, CalendarSettings::default());
+    }
+
+    #[test]
+    fn guard_settings_defaults_missing_auto_summarize_count() {        let raw = r#"{
+            "enabled": true,
+            "urgentKeywords": ["紧急"],
+            "mutedSources": []
+        }"#;
+        let settings: GuardSettings = serde_json::from_str(raw).unwrap();
+        assert_eq!(settings.auto_summarize_count, 5);
+    }
+
+    #[test]
+    fn guard_message_always_serializes_summary() {
+        let msg = GuardMessage {
+            id: "id".to_string(),
+            source: "飞书".to_string(),
+            sender: None,
+            title: "标题".to_string(),
+            body: "正文".to_string(),
+            summary: GuardMessage::derive_summary("标题", "正文"),
+            priority: GuardMessagePriority::Urgent,
+            matched_keyword: None,
+            read: false,
+            created_at: 1,
+        };
+        let value = serde_json::to_value(&msg).unwrap();
+        assert_eq!(value.get("summary").and_then(|v| v.as_str()), Some("标题"));
+    }
+}

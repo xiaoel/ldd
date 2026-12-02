@@ -1,0 +1,177 @@
+#[cfg(test)]
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+use tauri::Emitter;
+use tracing::warn;
+
+use crate::models::{
+    AgentTaskState, ApprovalExpiredPayload, ApprovalRequest, AvDeviceState, CalendarEvent,
+    ClipboardItem, CompanionActivityEvent, DragWakePayload, ForegroundContext, FullscreenState,
+    GuardMessage, GuardSummaryProgress, HudEvent, IslandNotificationPayload, MediaSnapshot,
+    NativeDropPayload, QuickAskProgress, QuickAskTogglePayload, SkillExecutionResult, SkillManifest,
+    SystemMetrics, TeleprompterAssistProgress, TeleprompterTogglePayload,
+};
+
+pub const EVENT_DRAG_WAKE: &str = "island://drag-wake";
+pub const EVENT_NATIVE_DROP: &str = "island://native-drop";
+pub const EVENT_ISLAND_NOTIFY: &str = "island://notify";
+pub const EVENT_MEDIA_UPDATED: &str = "media://updated";
+pub const EVENT_AGENT_TASK_UPDATED: &str = "agent://task-updated";
+pub const EVENT_AGENT_APPROVAL_REQUESTED: &str = "agent://approval-requested";
+pub const EVENT_AGENT_APPROVAL_EXPIRED: &str = "agent://approval-expired";
+pub const EVENT_SKILL_PROGRESS: &str = "skill://progress";
+pub const EVENT_CONTEXT_CHANGED: &str = "context://changed";
+pub const EVENT_DEVICE_AV_CHANGED: &str = "device://av-changed";
+pub const EVENT_HUD_TRIGGERED: &str = "hud://triggered";
+pub const EVENT_TELEPROMPTER_TOGGLE_REQUESTED: &str = "teleprompter://toggle-requested";
+pub const EVENT_TELEPROMPTER_ASSIST_PROGRESS: &str = "teleprompter://assist-progress";
+pub const EVENT_COMPANION_ACTIVITY: &str = "companion://activity";
+pub const EVENT_SYSTEM_METRICS: &str = "system://metrics";
+pub const EVENT_CLIPBOARD_UPDATED: &str = "clipboard://updated";
+pub const EVENT_QUICK_ASK_TOGGLE_REQUESTED: &str = "quick_ask://toggle-requested";
+pub const EVENT_QUICK_ASK_PROGRESS: &str = "quick_ask://progress";
+pub const EVENT_GUARD_MESSAGE_RECEIVED: &str = "guard://message-received";
+pub const EVENT_GUARD_URGENT_ALERT: &str = "guard://urgent-alert";
+pub const EVENT_GUARD_SUMMARY_PROGRESS: &str = "guard://summary-progress";
+pub const EVENT_SKILLS_UPDATED: &str = "skills://updated";
+pub const EVENT_FULLSCREEN_CHANGED: &str = "island://fullscreen-changed";
+pub const EVENT_CALENDAR_UPDATED: &str = "calendar://updated";
+
+#[cfg(test)]
+pub type MemoryEventLog = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+
+#[derive(Clone)]
+pub enum EventBus {
+    Tauri(tauri::AppHandle),
+    #[cfg(test)]
+    Memory(MemoryEventLog),
+}
+
+impl EventBus {
+    pub fn from_app(app: tauri::AppHandle) -> Self {
+        Self::Tauri(app)
+    }
+
+    #[cfg(test)]
+    pub fn memory() -> (Self, MemoryEventLog) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        (Self::Memory(Arc::clone(&log)), log)
+    }
+
+    pub fn emit_raw<T: Serialize + Clone>(&self, event_name: &str, payload: T) {
+        match self {
+            Self::Tauri(app) => {
+                if let Err(err) = app.emit(event_name, payload) {
+                    warn!(event = event_name, error = %err, "Failed to emit Tauri event");
+                }
+            }
+            #[cfg(test)]
+            Self::Memory(buf) => {
+                if let Ok(val) = serde_json::to_value(payload) {
+                    if let Ok(mut guard) = buf.lock() {
+                        guard.push((event_name.to_string(), val));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn emit_drag_wake(&self, payload: DragWakePayload) {
+        self.emit_raw(EVENT_DRAG_WAKE, payload);
+    }
+
+    pub fn emit_native_drop(&self, payload: NativeDropPayload) {
+        self.emit_raw(EVENT_NATIVE_DROP, payload);
+    }
+
+    pub fn emit_notify(&self, payload: IslandNotificationPayload) {
+        self.emit_raw(EVENT_ISLAND_NOTIFY, payload);
+    }
+
+    pub fn emit_media_updated(&self, payload: Option<MediaSnapshot>) {
+        self.emit_raw(EVENT_MEDIA_UPDATED, payload);
+    }
+
+    pub fn emit_agent_task_updated(&self, payload: AgentTaskState) {
+        self.emit_raw(EVENT_AGENT_TASK_UPDATED, payload);
+    }
+
+    pub fn emit_approval_requested(&self, payload: ApprovalRequest) {
+        self.emit_raw(EVENT_AGENT_APPROVAL_REQUESTED, payload);
+    }
+
+    pub fn emit_approval_expired(&self, payload: ApprovalExpiredPayload) {
+        self.emit_raw(EVENT_AGENT_APPROVAL_EXPIRED, payload);
+    }
+
+    pub fn emit_skill_progress(&self, payload: SkillExecutionResult) {
+        self.emit_raw(EVENT_SKILL_PROGRESS, payload);
+    }
+
+    #[allow(dead_code)]
+    pub fn emit_context_changed(&self, payload: ForegroundContext) {
+        self.emit_raw(EVENT_CONTEXT_CHANGED, payload);
+    }
+
+    #[allow(dead_code)]
+    pub fn emit_device_av_changed(&self, payload: AvDeviceState) {
+        self.emit_raw(EVENT_DEVICE_AV_CHANGED, payload);
+    }
+
+    pub fn emit_hud_triggered(&self, payload: HudEvent) {
+        self.emit_raw(EVENT_HUD_TRIGGERED, payload);
+    }
+
+    pub fn emit_teleprompter_toggle(&self, payload: TeleprompterTogglePayload) {
+        self.emit_raw(EVENT_TELEPROMPTER_TOGGLE_REQUESTED, payload);
+    }
+
+    pub fn emit_teleprompter_assist_progress(&self, payload: TeleprompterAssistProgress) {
+        self.emit_raw(EVENT_TELEPROMPTER_ASSIST_PROGRESS, payload);
+    }
+
+    pub fn emit_companion_activity(&self, payload: CompanionActivityEvent) {
+        self.emit_raw(EVENT_COMPANION_ACTIVITY, payload);
+    }
+
+    pub fn emit_system_metrics(&self, payload: SystemMetrics) {
+        self.emit_raw(EVENT_SYSTEM_METRICS, payload);
+    }
+
+    pub fn emit_clipboard_updated(&self, payload: ClipboardItem) {
+        self.emit_raw(EVENT_CLIPBOARD_UPDATED, payload);
+    }
+
+    pub fn emit_quick_ask_toggle(&self, payload: QuickAskTogglePayload) {
+        self.emit_raw(EVENT_QUICK_ASK_TOGGLE_REQUESTED, payload);
+    }
+
+    pub fn emit_quick_ask_progress(&self, payload: QuickAskProgress) {
+        self.emit_raw(EVENT_QUICK_ASK_PROGRESS, payload);
+    }
+
+    pub fn emit_guard_message_received(&self, payload: GuardMessage) {
+        self.emit_raw(EVENT_GUARD_MESSAGE_RECEIVED, payload);
+    }
+
+    pub fn emit_guard_urgent_alert(&self, payload: GuardMessage) {
+        self.emit_raw(EVENT_GUARD_URGENT_ALERT, payload);
+    }
+
+    pub fn emit_guard_summary_progress(&self, payload: GuardSummaryProgress) {
+        self.emit_raw(EVENT_GUARD_SUMMARY_PROGRESS, payload);
+    }
+
+    pub fn emit_skills_updated(&self, payload: Vec<SkillManifest>) {
+        self.emit_raw(EVENT_SKILLS_UPDATED, payload);
+    }
+
+    pub fn emit_fullscreen_changed(&self, payload: FullscreenState) {
+        self.emit_raw(EVENT_FULLSCREEN_CHANGED, payload);
+    }
+
+    pub fn emit_calendar_updated(&self, payload: Option<CalendarEvent>) {
+        self.emit_raw(EVENT_CALENDAR_UPDATED, payload);
+    }
+}
