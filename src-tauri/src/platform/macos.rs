@@ -1608,6 +1608,7 @@ fn detect_active_meeting_or_frontmost_app() -> Option<String> {
 
 static MACH_HOST_PORT: OnceLock<libc::mach_port_t> = OnceLock::new();
 
+#[allow(deprecated)]
 fn mach_host_port() -> libc::mach_port_t {
     *MACH_HOST_PORT.get_or_init(|| unsafe { libc::mach_host_self() })
 }
@@ -1947,7 +1948,7 @@ fn sample_battery_status() -> (Option<u8>, Option<bool>) {
                     .map(bool::from);
                 let on_ac = cf_dict_get_type(&desc, k_state.as_concrete_TypeRef())
                     .and_then(|v| v.downcast::<CFString>())
-                    .map(|s| s.to_string() == "AC Power");
+                    .map(|s| s == "AC Power");
                 let charging = is_charging.or(on_ac).unwrap_or(false);
                 return (Some(pct), Some(charging));
             }
