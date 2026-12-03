@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::io::{Read, Write};
 use std::path::Path;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -113,20 +113,29 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetPlatform {
     WindowsPortable,
-    WindowsInstaller,
+    WindowsNsis,
+    WindowsMsi,
     MacOs,
     Other,
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Default, Clone)]
+pub(crate) struct WindowsInstallProbe {
+    pub has_sibling_uninstaller: bool,
+    pub nsis_install_dirs: Vec<String>,
+    pub msi_install_dirs: Vec<String>,
 }
 
 pub(crate) fn detect_current_platform() -> TargetPlatform {
     #[cfg(target_os = "windows")]
     {
         let exe = std::env::current_exe().ok();
-        if is_windows_portable_exe(exe.as_deref()) {
-            TargetPlatform::WindowsPortable
-        } else {
-            TargetPlatform::WindowsInstaller
-        }
+        let probe = exe
+            .as_deref()
+            .map(probe_windows_install)
+            .unwrap_or_default();
+        classify_windows_install(exe.as_deref(), &probe)
     }
     #[cfg(target_os = "macos")]
     {
@@ -138,26 +147,318 @@ pub(crate) fn detect_current_platform() -> TargetPlatform {
     }
 }
 
+/// Strip Windows extended-length verbatim prefixes (`\\?\`, `\\?\UNC\`) so paths
+/// match normal Win32 display paths and work safely with NSIS `/D=` and `msiexec`.
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn is_windows_portable_exe(exe_path: Option<&Path>) -> bool {
-    let Some(path) = exe_path else {
-        return false;
+pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if raw
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"\\?\UNC\"))
+    {
+        PathBuf::from(format!(r"\\{}", &raw[8..]))
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// Normalize a Windows directory string (unquoting, stripping verbatim prefixes,
+/// normalizing separators, trimming trailing slashes, lowercasing) for comparisons.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn normalize_windows_dir(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim().replace('/', "\\");
+    let no_verbatim = if trimmed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"\\?\UNC\"))
+    {
+        format!(r"\\{}", &trimmed[8..])
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        trimmed
     };
-    let name_lc = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
+    no_verbatim.trim_end_matches('\\').to_ascii_lowercase()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_path_parts(path: &Path) -> (String, String, String) {
+    let cleaned = strip_windows_verbatim_prefix(path);
+    let normalized = cleaned.to_string_lossy().replace('/', "\\");
+    let (parent, file_name) = match normalized.rsplit_once('\\') {
+        Some((dir, file)) => (dir, file),
+        None => ("", normalized.as_str()),
+    };
+    (
+        normalized.to_ascii_lowercase(),
+        normalize_windows_dir(parent),
+        file_name.to_ascii_lowercase(),
+    )
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn classify_windows_install(
+    exe_path: Option<&Path>,
+    probe: &WindowsInstallProbe,
+) -> TargetPlatform {
+    let Some(path) = exe_path else {
+        return TargetPlatform::WindowsNsis;
+    };
+    let (full_lc, exe_dir_norm, name_lc) = windows_path_parts(path);
     if name_lc.contains("portable") {
-        return true;
+        return TargetPlatform::WindowsPortable;
     }
 
-    let full_lc = path.to_string_lossy().to_ascii_lowercase();
-    let in_standard_install_dir = full_lc.contains("\\program files\\")
-        || full_lc.contains("\\program files (x86)\\")
-        || full_lc.contains("\\appdata\\local\\programs\\")
-        || full_lc.contains("\\appdata\\local\\islandai\\");
-    !in_standard_install_dir
+    if probe.has_sibling_uninstaller {
+        return TargetPlatform::WindowsNsis;
+    }
+
+    if !exe_dir_norm.is_empty() {
+        if probe
+            .msi_install_dirs
+            .iter()
+            .map(|d| normalize_windows_dir(d))
+            .any(|d| !d.is_empty() && d == exe_dir_norm)
+        {
+            return TargetPlatform::WindowsMsi;
+        }
+        if probe
+            .nsis_install_dirs
+            .iter()
+            .map(|d| normalize_windows_dir(d))
+            .any(|d| !d.is_empty() && d == exe_dir_norm)
+        {
+            return TargetPlatform::WindowsNsis;
+        }
+    }
+
+    if full_lc.contains(r"\program files\") || full_lc.contains(r"\program files (x86)\") {
+        TargetPlatform::WindowsMsi
+    } else if full_lc.contains(r"\appdata\local\programs\")
+        || full_lc.contains(r"\appdata\local\islandai\")
+    {
+        TargetPlatform::WindowsNsis
+    } else {
+        TargetPlatform::WindowsPortable
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_installer_mode_for_asset(asset_name: &str) -> &'static str {
+    let lower = asset_name.to_ascii_lowercase();
+    if lower.contains("portable") {
+        "portable"
+    } else if lower.ends_with(".msi") {
+        "msi"
+    } else {
+        "nsis"
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct RegKeyGuard(windows::Win32::System::Registry::HKEY);
+
+#[cfg(target_os = "windows")]
+impl Drop for RegKeyGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::System::Registry::RegCloseKey(self.0);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_reg_string(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: Option<&str>,
+) -> Option<String> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::System::Registry::{
+        RegOpenKeyExW, RegQueryValueExW, HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+    };
+
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(root, &HSTRING::from(subkey), 0, KEY_READ, &mut hkey).is_err() {
+            return None;
+        }
+        let _guard = RegKeyGuard(hkey);
+
+        let name_hstring = value_name.map(HSTRING::from);
+        let name_pcwstr = name_hstring
+            .as_ref()
+            .map_or_else(PCWSTR::null, |s| PCWSTR(s.as_ptr()));
+
+        let mut value_type = REG_VALUE_TYPE::default();
+        let mut data_len: u32 = 0;
+        if RegQueryValueExW(
+            hkey,
+            name_pcwstr,
+            None,
+            Some(&mut value_type),
+            None,
+            Some(&mut data_len),
+        )
+        .is_err()
+        {
+            return None;
+        }
+
+        if (value_type != REG_SZ && value_type != REG_EXPAND_SZ) || data_len < 2 {
+            return None;
+        }
+
+        let word_count = (data_len as usize).div_ceil(2);
+        let mut buf = vec![0u16; word_count];
+        if RegQueryValueExW(
+            hkey,
+            name_pcwstr,
+            None,
+            Some(&mut value_type),
+            Some(buf.as_mut_ptr().cast::<u8>()),
+            Some(&mut data_len),
+        )
+        .is_err()
+        {
+            return None;
+        }
+
+        let valid_words = ((data_len as usize) / 2).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..valid_words]);
+        let trimmed = text.trim_end_matches('\0').trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn enumerate_msi_install_dirs(subkey: &str, out: &mut Vec<String>) {
+    use windows::core::{HSTRING, PWSTR};
+    use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
+    use windows::Win32::System::Registry::{
+        RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+    };
+
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            &HSTRING::from(subkey),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let _guard = RegKeyGuard(hkey);
+
+        let mut index: u32 = 0;
+        loop {
+            let mut name_buf = [0u16; 512];
+            let mut name_len = name_buf.len() as u32;
+            let status = RegEnumKeyExW(
+                hkey,
+                index,
+                PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                PWSTR::null(),
+                None,
+                None,
+            );
+            index += 1;
+
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if status == ERROR_MORE_DATA {
+                continue;
+            }
+            if status.is_err() {
+                break;
+            }
+
+            let child_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let child_path = format!(r"{subkey}\{child_name}");
+            let matches_product =
+                read_reg_string(HKEY_LOCAL_MACHINE, &child_path, Some("DisplayName"))
+                    .is_some_and(|v| v.eq_ignore_ascii_case("IslandAI"))
+                    && read_reg_string(HKEY_LOCAL_MACHINE, &child_path, Some("Publisher"))
+                        .is_some_and(|v| v.eq_ignore_ascii_case("island"))
+                    && read_reg_string(HKEY_LOCAL_MACHINE, &child_path, Some("UninstallString"))
+                        .is_some_and(|v| v.to_ascii_lowercase().contains("msiexec"));
+
+            if matches_product {
+                if let Some(install_loc) =
+                    read_reg_string(HKEY_LOCAL_MACHINE, &child_path, Some("InstallLocation"))
+                {
+                    out.push(install_loc);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn probe_windows_install(exe_path: &Path) -> WindowsInstallProbe {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+
+    let clean_exe = strip_windows_verbatim_prefix(exe_path);
+    let has_sibling_uninstaller = clean_exe
+        .parent()
+        .is_some_and(|dir| dir.join("uninstall.exe").is_file());
+
+    let mut nsis_install_dirs = Vec::new();
+    for val in [
+        read_reg_string(HKEY_CURRENT_USER, r"Software\island\IslandAI", None),
+        read_reg_string(
+            HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\IslandAI",
+            Some("InstallLocation"),
+        ),
+        read_reg_string(
+            HKEY_LOCAL_MACHINE,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\IslandAI",
+            Some("InstallLocation"),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        nsis_install_dirs.push(val);
+    }
+
+    let mut msi_install_dirs = Vec::new();
+    if let Some(val) = read_reg_string(
+        HKEY_CURRENT_USER,
+        r"Software\island\IslandAI",
+        Some("InstallDir"),
+    ) {
+        msi_install_dirs.push(val);
+    }
+    enumerate_msi_install_dirs(
+        r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+        &mut msi_install_dirs,
+    );
+    enumerate_msi_install_dirs(
+        r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        &mut msi_install_dirs,
+    );
+
+    WindowsInstallProbe {
+        has_sibling_uninstaller,
+        nsis_install_dirs,
+        msi_install_dirs,
+    }
 }
 
 pub(crate) fn select_release_asset(
@@ -174,7 +475,10 @@ pub(crate) fn select_release_asset(
         TargetPlatform::WindowsPortable => find_by_suffix("_x64_portable.exe")
             .or_else(|| find_by_suffix("portable.exe"))
             .or_else(|| find_by_suffix("-setup.exe")),
-        TargetPlatform::WindowsInstaller => find_by_suffix("-setup.exe")
+        TargetPlatform::WindowsNsis => find_by_suffix("-setup.exe")
+            .or_else(|| find_by_suffix("_x64_portable.exe"))
+            .or_else(|| find_by_suffix("portable.exe")),
+        TargetPlatform::WindowsMsi => find_by_suffix(".msi")
             .or_else(|| find_by_suffix("_x64_portable.exe"))
             .or_else(|| find_by_suffix("portable.exe")),
         TargetPlatform::MacOs => {
@@ -688,11 +992,15 @@ fn launch_detached_installer(installer_path: &Path, asset_name: &str) -> Result<
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let current_exe = std::env::current_exe()
+    let raw_exe = std::env::current_exe()
         .map_err(|e| format!("无法获取当前可执行文件路径: {e}"))?;
+    let current_exe = strip_windows_verbatim_prefix(&raw_exe);
+    let install_dir = current_exe
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
     let current_pid = std::process::id().to_string();
-    let is_portable = asset_name.to_ascii_lowercase().contains("portable");
-    let mode = if is_portable { "portable" } else { "nsis" };
+    let mode = windows_installer_mode_for_asset(asset_name);
 
     let script_path = std::env::temp_dir().join(format!(
         "island_ai_update_{}.ps1",
@@ -706,6 +1014,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 $targetPid = [int]$env:ISLAND_PID
 $installer = $env:ISLAND_INSTALLER
 $targetExe = $env:ISLAND_TARGET_EXE
+$installDir = $env:ISLAND_INSTALL_DIR
 $mode = $env:ISLAND_MODE
 $selfScript = $MyInvocation.MyCommand.Path
 
@@ -713,7 +1022,14 @@ for ($i = 0; $i -lt 60; $i++) {
     if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 500
 }
+Start-Sleep -Milliseconds 300
 
+$cleanDir = if ($installDir) { $installDir.Trim() } else { '' }
+if ($cleanDir.Length -gt 3) {
+    $cleanDir = $cleanDir.TrimEnd('\')
+}
+
+$shouldRelaunch = $true
 if ($mode -eq 'portable') {
     $copied = $false
     for ($retry = 0; $retry -lt 15; $retry++) {
@@ -725,23 +1041,33 @@ if ($mode -eq 'portable') {
             Start-Sleep -Milliseconds 500
         }
     }
-    if ($copied -and (Test-Path -LiteralPath $targetExe)) {
-        Start-Process -FilePath $targetExe
+    $shouldRelaunch = $copied
+} elseif ($mode -eq 'msi') {
+    $msiArgs = "/i `"$installer`" /passive /norestart"
+    if ($cleanDir) {
+        $msiArgs = "$msiArgs INSTALLDIR=`"$cleanDir`""
     }
+    Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait
 } else {
-    Start-Process -FilePath $installer -ArgumentList '/S' -Wait
-    $candidatePaths = @(
-        (Join-Path $env:LOCALAPPDATA 'IslandAI\island-ai.exe'),
-        (Join-Path $env:LOCALAPPDATA 'Programs\IslandAI\island-ai.exe'),
-        (Join-Path $env:ProgramFiles 'IslandAI\island-ai.exe'),
-        $targetExe
-    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
-    $sorted = @($candidatePaths |
-        ForEach-Object { Get-Item -LiteralPath $_ -ErrorAction SilentlyContinue } |
-        Where-Object { $_ } |
-        Sort-Object -Property LastWriteTimeUtc -Descending)
-    if ($sorted.Count -gt 0) {
-        Start-Process -FilePath $sorted[0].FullName
+    $nsisArgs = '/S /UPDATE'
+    if ($cleanDir) {
+        $nsisArgs = "/S /UPDATE /D=$cleanDir"
+    }
+    Start-Process -FilePath $installer -ArgumentList $nsisArgs -Wait
+}
+
+if ($shouldRelaunch) {
+    $launchExe = $null
+    if ($targetExe -and (Test-Path -LiteralPath $targetExe)) {
+        $launchExe = $targetExe
+    } elseif ($cleanDir) {
+        $fallbackExe = Join-Path $cleanDir 'island-ai.exe'
+        if (Test-Path -LiteralPath $fallbackExe) {
+            $launchExe = $fallbackExe
+        }
+    }
+    if ($launchExe) {
+        Start-Process -FilePath $launchExe
     }
 }
 
@@ -766,6 +1092,7 @@ Remove-Item -LiteralPath $selfScript -Force -ErrorAction SilentlyContinue
         .env("ISLAND_PID", current_pid)
         .env("ISLAND_INSTALLER", installer_path)
         .env("ISLAND_TARGET_EXE", &current_exe)
+        .env("ISLAND_INSTALL_DIR", &install_dir)
         .env("ISLAND_MODE", mode)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
@@ -828,6 +1155,7 @@ while kill -0 "$ISLAND_PID" 2>/dev/null && [ "$i" -lt 60 ]; do
   sleep 0.5
   i=$((i + 1))
 done
+sleep 0.3
 
 BACKUP_APP="${ISLAND_TARGET_APP}.bak"
 rm -rf "$BACKUP_APP"
@@ -845,7 +1173,7 @@ else
 fi
 
 xattr -dr com.apple.quarantine "$ISLAND_TARGET_APP" 2>/dev/null || true
-open -n "$ISLAND_TARGET_APP"
+open "$ISLAND_TARGET_APP"
 rm -f "$ISLAND_ARCHIVE" || true
 "#;
 
@@ -932,6 +1260,12 @@ mod tests {
                 digest: None,
             },
             GitHubAsset {
+                name: "IslandAI_1.1.0_x64_zh-CN.msi".to_string(),
+                size: 13_000_000,
+                browser_download_url: "https://example.com/setup.msi".to_string(),
+                digest: None,
+            },
+            GitHubAsset {
                 name: "IslandAI_1.1.0_x64_portable.exe".to_string(),
                 size: 11_000_000,
                 browser_download_url: "https://example.com/portable.exe".to_string(),
@@ -946,9 +1280,12 @@ mod tests {
         ];
 
         assert_eq!(
-            select_release_asset(&assets, TargetPlatform::WindowsInstaller)
-                .map(|a| a.name.as_str()),
+            select_release_asset(&assets, TargetPlatform::WindowsNsis).map(|a| a.name.as_str()),
             Some("IslandAI_1.1.0_x64-setup.exe")
+        );
+        assert_eq!(
+            select_release_asset(&assets, TargetPlatform::WindowsMsi).map(|a| a.name.as_str()),
+            Some("IslandAI_1.1.0_x64_zh-CN.msi")
         );
         assert_eq!(
             select_release_asset(&assets, TargetPlatform::WindowsPortable)
@@ -967,22 +1304,129 @@ mod tests {
                 .map(|a| a.name.as_str()),
             Some("IslandAI_1.1.0_x64-setup.exe")
         );
+
+        // MSI never falls back to NSIS -setup.exe (which would install a second per-user copy)
+        let nsis_and_portable = vec![assets[0].clone(), assets[2].clone()];
+        assert_eq!(
+            select_release_asset(&nsis_and_portable, TargetPlatform::WindowsMsi)
+                .map(|a| a.name.as_str()),
+            Some("IslandAI_1.1.0_x64_portable.exe")
+        );
+        assert_eq!(
+            select_release_asset(&only_nsis, TargetPlatform::WindowsMsi)
+                .map(|a| a.name.as_str()),
+            None
+        );
     }
 
     #[test]
-    fn detects_windows_portable_vs_installed_paths_and_macos_bundle() {
-        assert!(is_windows_portable_exe(Some(Path::new(
-            r"D:\Tools\IslandAI_1.0.3_x64_portable.exe"
-        ))));
-        assert!(is_windows_portable_exe(Some(Path::new(
-            r"D:\Downloads\island-ai.exe"
-        ))));
-        assert!(!is_windows_portable_exe(Some(Path::new(
-            r"C:\Program Files\IslandAI\island-ai.exe"
-        ))));
-        assert!(!is_windows_portable_exe(Some(Path::new(
-            r"C:\Users\Alice\AppData\Local\Programs\IslandAI\island-ai.exe"
-        ))));
+    fn detects_windows_install_kinds_prefixes_and_macos_bundle() {
+        let empty_probe = WindowsInstallProbe::default();
+
+        // Explicit portable filename always stays portable, even beside an uninstaller
+        let sibling_uninst_probe = WindowsInstallProbe {
+            has_sibling_uninstaller: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_windows_install(
+                Some(Path::new(r"D:\IslandAI\IslandAI_1.2.0_x64_portable.exe")),
+                &sibling_uninst_probe,
+            ),
+            TargetPlatform::WindowsPortable
+        );
+
+        // Custom NSIS install directory with sibling uninstall.exe
+        assert_eq!(
+            classify_windows_install(
+                Some(Path::new(r"D:\IslandAI\island-ai.exe")),
+                &sibling_uninst_probe,
+            ),
+            TargetPlatform::WindowsNsis
+        );
+
+        // Custom NSIS install directory via quoted InstallLocation registry value
+        let nsis_reg_probe = WindowsInstallProbe {
+            nsis_install_dirs: vec![r#""D:\IslandAI\""#.to_string()],
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_windows_install(
+                Some(Path::new(r"\\?\D:\IslandAI\island-ai.exe")),
+                &nsis_reg_probe,
+            ),
+            TargetPlatform::WindowsNsis
+        );
+
+        // Default and custom MSI directories matched via MSI InstallDir/InstallLocation registry
+        let msi_reg_probe = WindowsInstallProbe {
+            msi_install_dirs: vec![
+                r"C:\Program Files\IslandAI\".to_string(),
+                r"D:\Apps\IslandAI".to_string(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            classify_windows_install(
+                Some(Path::new(r"C:\Program Files\IslandAI\island-ai.exe")),
+                &msi_reg_probe,
+            ),
+            TargetPlatform::WindowsMsi
+        );
+        assert_eq!(
+            classify_windows_install(
+                Some(Path::new(r"D:\Apps\IslandAI\island-ai.exe")),
+                &msi_reg_probe,
+            ),
+            TargetPlatform::WindowsMsi
+        );
+
+        // Fallback path heuristics without registry
+        assert_eq!(
+            classify_windows_install(
+                Some(Path::new(r"C:\Program Files\IslandAI\island-ai.exe")),
+                &empty_probe,
+            ),
+            TargetPlatform::WindowsMsi
+        );
+        assert_eq!(
+            classify_windows_install(
+                Some(Path::new(r"C:\Users\Alice\AppData\Local\IslandAI\island-ai.exe")),
+                &empty_probe,
+            ),
+            TargetPlatform::WindowsNsis
+        );
+        assert_eq!(
+            classify_windows_install(
+                Some(Path::new(r"D:\Downloads\island-ai.exe")),
+                &empty_probe,
+            ),
+            TargetPlatform::WindowsPortable
+        );
+
+        // Windows verbatim prefix normalization
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\D:\IslandAI\island-ai.exe")),
+            PathBuf::from(r"D:\IslandAI\island-ai.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\island-ai.exe")),
+            PathBuf::from(r"\\server\share\island-ai.exe")
+        );
+
+        // Asset mode routing
+        assert_eq!(
+            windows_installer_mode_for_asset("IslandAI_1.2.0_x64_zh-CN.msi"),
+            "msi"
+        );
+        assert_eq!(
+            windows_installer_mode_for_asset("IslandAI_1.2.0_x64-setup.exe"),
+            "nsis"
+        );
+        assert_eq!(
+            windows_installer_mode_for_asset("IslandAI_1.2.0_x64_portable.exe"),
+            "portable"
+        );
 
         assert_eq!(
             resolve_macos_app_bundle_path(Path::new(

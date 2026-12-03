@@ -58,7 +58,31 @@ pub fn run() {
         .unwrap_or_else(|_| EnvFilter::new("island_ai_lib=info,tauri=warn"));
     let _ = fmt().with_env_filter(filter).try_init();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        info!("Second IslandAI instance detected; focusing existing instance");
+        if let Some(win) = app.get_webview_window("island") {
+            if !win.is_visible().unwrap_or(true) {
+                let _ = win.show();
+            }
+        }
+        if let Some(settings_win) = app.get_webview_window("settings") {
+            let _ = settings_win.unminimize();
+            let _ = settings_win.show();
+            let _ = settings_win.set_focus();
+        } else if let Some(state) = app.try_state::<AppState>() {
+            state.events.emit_notify(IslandNotificationPayload {
+                id: format!("single_instance_{}", now_millis()),
+                title: "IslandAI 已在运行中".to_string(),
+                body: None,
+                tone: NotificationTone::Info,
+                created_at: now_millis(),
+            });
+        }
+    }));
+
+    builder
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_shell::init())
