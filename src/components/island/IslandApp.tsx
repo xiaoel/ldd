@@ -1,7 +1,13 @@
-import { useEffect, useRef } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Mic, ShieldCheck, Video, X } from 'lucide-react';
-import { COMMANDS } from '@contracts/ipc';
+import { COMMANDS, type DockEdge } from '@contracts/ipc';
 import {
   initIslandSubscriptions,
   useIslandStore,
@@ -23,6 +29,7 @@ import { invokeCommand } from '@/lib/tauri-bridge';
 import { useHitBoxSync } from '@/lib/hit-box';
 import { DEFAULT_WORKLIFE_SETTINGS } from '@/lib/worklife';
 import { CompactView } from './CompactView';
+import { SideCompactView } from './SideCompactView';
 import { SplitSatellite } from './SplitSatellite';
 import { LyricStrip } from './LyricStrip';
 import { ExpandedView } from '@/components/modules/ExpandedView';
@@ -112,9 +119,13 @@ export function IslandApp() {
   const isHovered = useIslandStore((s) => s.isHovered);
   const isPinned = useIslandStore((s) => s.isPinned);
   const isInputFocused = useIslandStore((s) => s.isInputFocused);
+  const isDragAwake = useIslandStore((s) => s.isDragAwake);
   const fullscreenHidden = useIslandStore((s) => s.fullscreenHidden);
   const notification = useIslandStore((s) => s.notification);
   const hud = useIslandStore((s) => s.hud);
+  const displayMetrics = useIslandStore((s) => s.displayMetrics);
+  const dragPreview = useIslandStore((s) => s.dragPreview);
+  const setDisplayMetrics = useIslandStore((s) => s.setDisplayMetrics);
   const setHovered = useIslandStore((s) => s.setHovered);
   const setExpanded = useIslandStore((s) => s.setExpanded);
 
@@ -125,6 +136,16 @@ export function IslandApp() {
 
   const expandTimerRef = useRef<number | null>(null);
   const collapseTimerRef = useRef<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const suppressResetTimerRef = useRef<number | null>(null);
+  const lastDragWakeEndedAtRef = useRef(0);
+  const prevDragAwakeRef = useRef(false);
+  const lastIslandDragEndedAtRef = useRef(0);
+  const prevDraggingIslandRef = useRef(false);
+  const lastTeleOverrideRef = useRef<boolean | null>(null);
+
+  const [sideRetracted, setSideRetracted] = useState(false);
 
   // Subscribe to all Rust backend events & initial snapshots once
   useEffect(() => {
@@ -142,10 +163,20 @@ export function IslandApp() {
     return () => {
       disposed = true;
       cleanup?.();
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
       if (expandTimerRef.current !== null) window.clearTimeout(expandTimerRef.current);
       if (collapseTimerRef.current !== null) window.clearTimeout(collapseTimerRef.current);
+      if (suppressResetTimerRef.current !== null) window.clearTimeout(suppressResetTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (prevDragAwakeRef.current && !isDragAwake) {
+      lastDragWakeEndedAtRef.current = performance.now();
+    }
+    prevDragAwakeRef.current = isDragAwake;
+  }, [isDragAwake]);
 
   // Automatically release Mirror camera whenever leaving expanded view
   useEffect(() => {
@@ -290,6 +321,85 @@ export function IslandApp() {
     isMediaPlaying: Boolean(media?.isPlaying),
   });
 
+  const savedDockEdge: DockEdge = settings.layout.dockEdge ?? 'top';
+  const teleprompterTopOverride = modalKind === 'teleprompter' && savedDockEdge !== 'top';
+  const effectiveDockEdge: DockEdge = teleprompterTopOverride ? 'top' : savedDockEdge;
+  const isSideDocked = effectiveDockEdge === 'left' || effectiveDockEdge === 'right';
+  const isSideCompactView = isSideDocked && (mode === 'compact' || mode === 'split');
+  const isDraggingIsland = Boolean(dragPreview?.active);
+  const sideAutoRetractEnabled = Boolean(settings.layout.sideAutoRetract);
+
+  useEffect(() => {
+    if (lastTeleOverrideRef.current === teleprompterTopOverride) {
+      return;
+    }
+    if (lastTeleOverrideRef.current === null && !teleprompterTopOverride) {
+      lastTeleOverrideRef.current = false;
+      return;
+    }
+    lastTeleOverrideRef.current = teleprompterTopOverride;
+    void invokeCommand(COMMANDS.SET_ISLAND_TOP_CENTER_OVERRIDE, {
+      active: teleprompterTopOverride,
+    })
+      .then((metrics) => {
+        setDisplayMetrics(metrics);
+      })
+      .catch(() => {});
+  }, [teleprompterTopOverride, setDisplayMetrics]);
+
+  useEffect(() => {
+    return () => {
+      if (lastTeleOverrideRef.current) {
+        void invokeCommand(COMMANDS.SET_ISLAND_TOP_CENTER_OVERRIDE, {
+          active: false,
+        }).catch(() => {});
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (isDraggingIsland && !prevDraggingIslandRef.current) {
+      if (suppressResetTimerRef.current !== null) {
+        window.clearTimeout(suppressResetTimerRef.current);
+        suppressResetTimerRef.current = null;
+      }
+    } else if (prevDraggingIslandRef.current && !isDraggingIsland) {
+      lastIslandDragEndedAtRef.current = performance.now();
+      if (suppressResetTimerRef.current !== null) {
+        window.clearTimeout(suppressResetTimerRef.current);
+      }
+      suppressResetTimerRef.current = window.setTimeout(() => {
+        suppressNextClickRef.current = false;
+        suppressResetTimerRef.current = null;
+      }, 400);
+    }
+    prevDraggingIslandRef.current = isDraggingIsland;
+  }, [isDraggingIsland]);
+
+  const shouldKeepSideExpanded =
+    !isSideCompactView ||
+    !sideAutoRetractEnabled ||
+    isHovered ||
+    isDraggingIsland ||
+    Boolean(hud) ||
+    Boolean(notification) ||
+    meetingRecorder.isRecording ||
+    Boolean(activeApproval) ||
+    isSkillRunning;
+
+  useEffect(() => {
+    if (shouldKeepSideExpanded) {
+      setSideRetracted(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSideRetracted(true);
+    }, 3000);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [shouldKeepSideExpanded]);
+
   const topOffsetPx =
     modalKind === 'teleprompter'
       ? Math.min(4, Math.max(0, settings.layout.topOffsetPx ?? 6))
@@ -341,6 +451,24 @@ export function IslandApp() {
         borderRadius: 26,
       };
     }
+    if (isSideCompactView) {
+      if (sideRetracted) {
+        return { width: 10, height: 76, borderRadius: 10 };
+      }
+      if (hud) {
+        return { width: 42, height: 148, borderRadius: 18 };
+      }
+      if (meetingRecorder.isRecording) {
+        return { width: 42, height: 144, borderRadius: 18 };
+      }
+      if (media) {
+        return { width: 42, height: 136, borderRadius: 18 };
+      }
+      if (showWorklifeCompact) {
+        return { width: 42, height: 152, borderRadius: 18 };
+      }
+      return { width: 42, height: 128, borderRadius: 18 };
+    }
     if (mode === 'split') {
       return { width: 236, height: 36, borderRadius: 999 };
     }
@@ -387,6 +515,40 @@ export function IslandApp() {
         }
       : null;
 
+  const hasSatellite = Boolean(satelliteMeeting || satelliteAgent || satellitePomodoro);
+  const fallbackAnchorX =
+    effectiveDockEdge === 'left' ? 21 : effectiveDockEdge === 'right' ? 799 : 410;
+  const fallbackAnchorY = effectiveDockEdge === 'top' ? 24 : 180;
+  const anchorLocalX = teleprompterTopOverride
+    ? 410
+    : (displayMetrics?.anchorLocalX ?? fallbackAnchorX);
+  const anchorLocalY = teleprompterTopOverride
+    ? 24
+    : (displayMetrics?.anchorLocalY ?? fallbackAnchorY);
+
+  const outerHalfW =
+    Math.max(
+      geometry.width + (!isSideDocked && hasSatellite ? 44 : 0),
+      showResultCard ? 660 : 0,
+      showMeetingPrompt ? 380 : 0,
+    ) / 2;
+  const topAnchorCenterX = Math.round(
+    Math.max(outerHalfW + 8, Math.min(820 - outerHalfW - 8, anchorLocalX)),
+  );
+  const dragMorphSplitMidX =
+    effectiveDockEdge === 'left'
+      ? 288
+      : effectiveDockEdge === 'right'
+        ? 532
+        : Math.max(288, Math.min(532, anchorLocalX));
+
+  const pillBlockH = geometry.height + (isSideCompactView && hasSatellite ? 44 : 0);
+  const extraBelowH = showResultCard ? 360 : showMeetingPrompt ? 48 : 0;
+  const sideTotalH = Math.min(624, pillBlockH + extraBelowH);
+  const sideAnchorTop = Math.round(
+    Math.max(8, Math.min(640 - sideTotalH - 8, anchorLocalY - pillBlockH / 2)),
+  );
+
   // Sync HitRects of all currently visible interactive capsules
   const requestHitBoxSync = useHitBoxSync(
     [mainCapsuleRef, satelliteRef, resultCardRef, meetingPromptRef],
@@ -399,6 +561,11 @@ export function IslandApp() {
       geometry.width,
       geometry.height,
       topOffsetPx,
+      effectiveDockEdge,
+      anchorLocalX,
+      anchorLocalY,
+      sideRetracted,
+      isDraggingIsland,
       showResultCard,
       showMeetingPrompt,
       Boolean(satelliteAgent),
@@ -436,11 +603,11 @@ export function IslandApp() {
   const handleInteractiveEnter = () => {
     clearTimers();
     setHovered(true);
-    if (!clickToExpand && (mode === 'compact' || mode === 'split')) {
+    if (!clickToExpand && !sideRetracted && (mode === 'compact' || mode === 'split')) {
       expandTimerRef.current = window.setTimeout(() => {
         expandTimerRef.current = null;
         const st = useIslandStore.getState();
-        if (st.isHovered && !st.isDragAwake) {
+        if (st.isHovered && !st.isDragAwake && !st.dragPreview?.active) {
           st.setExpanded(true);
         }
       }, HOVER_EXPAND_DELAY_MS);
@@ -468,18 +635,118 @@ export function IslandApp() {
     setHovered(true);
   };
 
-  const handleCompactClick = () => {
-    if (mode === 'compact' || mode === 'split') {
-      clearTimers();
-      const targetTab = meetingRecorder.isRecording
-        ? 'meeting'
-        : media
-          ? 'media'
-          : primaryAgent
-            ? 'agent'
-            : 'media';
-      setExpanded(true, targetTab);
+  const handleCapsulePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || (mode !== 'compact' && mode !== 'split')) {
+      return;
     }
+    dragCleanupRef.current?.();
+    const target = e.currentTarget;
+    const pointerId = e.pointerId;
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // Ignore synthetic or unsupported pointer capture environments
+    }
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let dragStarted = false;
+
+    const cleanup = () => {
+      try {
+        if (target.hasPointerCapture(pointerId)) {
+          target.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore if pointer already released
+      }
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      if (dragCleanupRef.current === cleanup) {
+        dragCleanupRef.current = null;
+      }
+    };
+
+    const onMove = (ev: globalThis.PointerEvent) => {
+      if ((ev.buttons & 1) === 0) {
+        cleanup();
+        return;
+      }
+      if (!dragStarted && Math.hypot(ev.clientX - startX, ev.clientY - startY) >= 6) {
+        dragStarted = true;
+        cleanup();
+        clearTimers();
+        suppressNextClickRef.current = true;
+        if (suppressResetTimerRef.current !== null) {
+          window.clearTimeout(suppressResetTimerRef.current);
+        }
+        // Fallback reset for non-Tauri preview where dragPreview never activates.
+        suppressResetTimerRef.current = window.setTimeout(() => {
+          if (!useIslandStore.getState().dragPreview?.active) {
+            suppressNextClickRef.current = false;
+          }
+          suppressResetTimerRef.current = null;
+        }, 600);
+        void invokeCommand(COMMANDS.START_ISLAND_DRAG, {
+          grabLocalX: ev.clientX,
+          grabLocalY: ev.clientY,
+        }).catch(() => {});
+      }
+    };
+
+    const onEnd = () => {
+      cleanup();
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  };
+
+  const handleCapsuleClickCapture = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (
+      suppressNextClickRef.current ||
+      isDraggingIsland ||
+      performance.now() - lastIslandDragEndedAtRef.current < 350
+    ) {
+      suppressNextClickRef.current = false;
+      if (suppressResetTimerRef.current !== null) {
+        window.clearTimeout(suppressResetTimerRef.current);
+        suppressResetTimerRef.current = null;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const handleCompactClick = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (mode !== 'compact' && mode !== 'split') return;
+    if (suppressNextClickRef.current || isDraggingIsland) return;
+    if (performance.now() - lastIslandDragEndedAtRef.current < 350) return;
+    if (performance.now() - lastDragWakeEndedAtRef.current < 300) return;
+
+    const rect = mainCapsuleRef.current?.getBoundingClientRect();
+    if (!rect || rect.width > 360) return;
+    if (
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom
+    ) {
+      return;
+    }
+
+    clearTimers();
+    const targetTab = meetingRecorder.isRecording
+      ? 'meeting'
+      : media
+        ? 'media'
+        : primaryAgent
+          ? 'agent'
+          : 'media';
+    setExpanded(true, targetTab);
   };
 
   const handleStartMeetingFromPrompt = async () => {
@@ -514,6 +781,7 @@ export function IslandApp() {
     !showWoodenFishBubble;
 
   const showFloatingLyrics =
+    effectiveDockEdge === 'top' &&
     settings.layout.showLyrics &&
     (mode === 'compact' || mode === 'split') &&
     !showResultCard &&
@@ -522,7 +790,61 @@ export function IslandApp() {
     !showWoodenFishBubble &&
     !notification &&
     !hud &&
+    !isDraggingIsland &&
     Boolean(media?.lyricLine?.trim());
+
+  const cornerRadii =
+    isSideCompactView && effectiveDockEdge === 'left'
+      ? {
+          borderTopLeftRadius: 0,
+          borderBottomLeftRadius: 0,
+          borderTopRightRadius: geometry.borderRadius,
+          borderBottomRightRadius: geometry.borderRadius,
+        }
+      : isSideCompactView && effectiveDockEdge === 'right'
+        ? {
+            borderTopLeftRadius: geometry.borderRadius,
+            borderBottomLeftRadius: geometry.borderRadius,
+            borderTopRightRadius: 0,
+            borderBottomRightRadius: 0,
+          }
+        : {
+            borderTopLeftRadius: geometry.borderRadius,
+            borderBottomLeftRadius: geometry.borderRadius,
+            borderTopRightRadius: geometry.borderRadius,
+            borderBottomRightRadius: geometry.borderRadius,
+          };
+
+  const anchorContainerStyle =
+    effectiveDockEdge === 'top'
+      ? {
+          top: `${topOffsetPx}px`,
+          left: `${topAnchorCenterX}px`,
+          transform: 'translateX(-50%)',
+        }
+      : effectiveDockEdge === 'left'
+        ? {
+            top: `${sideAnchorTop}px`,
+            left: isSideCompactView ? '0px' : '8px',
+          }
+        : {
+            top: `${sideAnchorTop}px`,
+            right: isSideCompactView ? '0px' : '8px',
+          };
+
+  const anchorAlignClass =
+    effectiveDockEdge === 'left'
+      ? 'items-start'
+      : effectiveDockEdge === 'right'
+        ? 'items-end'
+        : 'items-center';
+
+  const dragPreviewLabel =
+    dragPreview?.targetEdge === 'left'
+      ? '松手停靠左侧 · 竖胶囊'
+      : dragPreview?.targetEdge === 'right'
+        ? '松手停靠右侧 · 竖胶囊'
+        : '松手停靠顶部';
 
   const shellClass =
     modalKind === 'approval'
@@ -537,173 +859,249 @@ export function IslandApp() {
     <div
       data-island-mode={mode}
       data-modal-kind={modalKind ?? undefined}
-      className="flex h-[640px] w-[820px] flex-col items-center bg-transparent overflow-hidden select-none"
-      style={{ paddingTop: `${topOffsetPx}px` }}
+      data-dock-edge={effectiveDockEdge}
+      className="relative h-[640px] w-[820px] bg-transparent overflow-hidden select-none"
     >
-      {/* Top Capsule Row: Main Island + Optional Split Satellite */}
-      <div className="flex items-center justify-center gap-2">
-        <motion.div
-          ref={mainCapsuleRef}
-          onMouseEnter={handleInteractiveEnter}
-          onMouseLeave={handleInteractiveLeave}
-          onClick={handleCompactClick}
-          animate={{
-            width: geometry.width,
-            height: geometry.height,
-            borderRadius: geometry.borderRadius,
-          }}
-          transition={ISLAND_SPRING}
-          onUpdate={requestHitBoxSync}
-          onAnimationComplete={requestHitBoxSync}
-          className={`relative overflow-hidden text-zinc-100 ${shellClass} ${
-            mode === 'compact' || mode === 'split' ? 'cursor-pointer' : ''
+      <div
+        className={`absolute flex flex-col ${anchorAlignClass}`}
+        style={anchorContainerStyle}
+      >
+        {/* Capsule Row (horizontal on top dock, vertical stack on side dock) */}
+        <div
+          className={`flex gap-2 ${
+            isSideDocked
+              ? effectiveDockEdge === 'left'
+                ? 'flex-col items-start'
+                : 'flex-col items-end'
+              : 'flex-row items-center justify-center'
           }`}
         >
-          {/* Flowing edge shimmer while Magic Slot Skill or Quick Ask is actively computing */}
-          {(isSkillRunning || (modalKind === 'quick_ask' && quickAskStatus === 'running')) &&
-            modalKind !== 'approval' && <div className="skill-shimmer-ring" />}
+          <motion.div
+            ref={mainCapsuleRef}
+            onMouseEnter={handleInteractiveEnter}
+            onMouseLeave={handleInteractiveLeave}
+            onPointerDown={handleCapsulePointerDown}
+            onClickCapture={handleCapsuleClickCapture}
+            onClick={handleCompactClick}
+            animate={{
+              width: geometry.width,
+              height: geometry.height,
+              ...cornerRadii,
+            }}
+            transition={ISLAND_SPRING}
+            onUpdate={requestHitBoxSync}
+            onAnimationComplete={requestHitBoxSync}
+            className={`relative overflow-hidden text-zinc-100 ${shellClass} ${
+              mode === 'compact' || mode === 'split' ? 'cursor-pointer' : ''
+            } ${
+              isDraggingIsland
+                ? 'ring-1 ring-sky-400/60 shadow-[0_0_24px_rgba(56,189,248,0.28)]'
+                : ''
+            }`}
+          >
+            {/* Flowing edge shimmer while Magic Slot Skill or Quick Ask is actively computing */}
+            {(isSkillRunning || (modalKind === 'quick_ask' && quickAskStatus === 'running')) &&
+              modalKind !== 'approval' && <div className="skill-shimmer-ring" />}
 
-          <AnimatePresence mode="wait" initial={false} onExitComplete={requestHitBoxSync}>
-            {modalKind === 'approval' && activeApproval ? (
-              <motion.div
-                key={`modal-${activeApproval.requestId}`}
-                initial={{ opacity: 0, scale: 0.97 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.97 }}
-                transition={{ duration: 0.16 }}
-                className="h-full w-full"
-              >
-                <ApprovalModalView
-                  request={activeApproval}
-                  queueLength={approvalQueue.length}
-                />
-              </motion.div>
-            ) : modalKind === 'teleprompter' ? (
-              <motion.div
-                key="modal-teleprompter"
-                initial={{ opacity: 0, scale: 0.98 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.98 }}
-                transition={{ duration: 0.16 }}
-                className="h-full w-full"
-              >
-                <TeleprompterView />
-              </motion.div>
-            ) : modalKind === 'guard_alert' && activeUrgentAlert ? (
-              <motion.div
-                key={`modal-guard-${activeUrgentAlert.id}`}
-                initial={{ opacity: 0, scale: 0.97 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.97 }}
-                transition={{ duration: 0.16 }}
-                className="h-full w-full"
-              >
-                <GuardAlertBanner message={activeUrgentAlert} />
-              </motion.div>
-            ) : modalKind === 'quick_ask' ? (
-              <motion.div
-                key="modal-quick-ask"
-                initial={{ opacity: 0, scale: 0.97 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.97 }}
-                transition={{ duration: 0.15 }}
-                className="h-full w-full"
-              >
-                <QuickAskView />
-              </motion.div>
-            ) : mode === 'drag_morph' ? (
-              <motion.div
-                key="drag-morph"
-                initial={{ opacity: 0, scale: 0.97 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.97 }}
-                transition={{ duration: 0.15 }}
-                className="h-full w-full"
-              >
-                <DragMorphView />
-              </motion.div>
-            ) : mode === 'expanded' ? (
-              <motion.div
-                key="expanded"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.15 }}
-                className="h-full w-full"
-              >
-                <ExpandedView />
-              </motion.div>
-            ) : (
-              <motion.div
-                key="compact"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.12 }}
-                className="h-full w-full"
-              >
-                <CompactView
-                  media={media}
-                  primaryAgent={primaryAgent}
-                  pomoActive={
-                    pomoRunning ? { remainingSec: pomoRemainingSec, phase: pomoPhase } : null
+            <AnimatePresence mode="wait" initial={false} onExitComplete={requestHitBoxSync}>
+              {modalKind === 'approval' && activeApproval ? (
+                <motion.div
+                  key={`modal-${activeApproval.requestId}`}
+                  initial={{ opacity: 0, scale: 0.97 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.97 }}
+                  transition={{ duration: 0.16 }}
+                  className="h-full w-full"
+                >
+                  <ApprovalModalView
+                    request={activeApproval}
+                    queueLength={approvalQueue.length}
+                  />
+                </motion.div>
+              ) : modalKind === 'teleprompter' ? (
+                <motion.div
+                  key="modal-teleprompter"
+                  initial={{ opacity: 0, scale: 0.98 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.98 }}
+                  transition={{ duration: 0.16 }}
+                  className="h-full w-full"
+                >
+                  <TeleprompterView />
+                </motion.div>
+              ) : modalKind === 'guard_alert' && activeUrgentAlert ? (
+                <motion.div
+                  key={`modal-guard-${activeUrgentAlert.id}`}
+                  initial={{ opacity: 0, scale: 0.97 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.97 }}
+                  transition={{ duration: 0.16 }}
+                  className="h-full w-full"
+                >
+                  <GuardAlertBanner message={activeUrgentAlert} />
+                </motion.div>
+              ) : modalKind === 'quick_ask' ? (
+                <motion.div
+                  key="modal-quick-ask"
+                  initial={{ opacity: 0, scale: 0.97 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.97 }}
+                  transition={{ duration: 0.15 }}
+                  className="h-full w-full"
+                >
+                  <QuickAskView />
+                </motion.div>
+              ) : mode === 'drag_morph' ? (
+                <motion.div
+                  key="drag-morph"
+                  initial={{ opacity: 0, scale: 0.97 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.97 }}
+                  transition={{ duration: 0.15 }}
+                  className="h-full w-full"
+                >
+                  <DragMorphView splitMidX={dragMorphSplitMidX} />
+                </motion.div>
+              ) : mode === 'expanded' ? (
+                <motion.div
+                  key="expanded"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.15 }}
+                  className="h-full w-full"
+                >
+                  <ExpandedView />
+                </motion.div>
+              ) : isSideDocked ? (
+                <motion.div
+                  key={`side-compact-${effectiveDockEdge}-${sideRetracted ? 'retracted' : 'full'}`}
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.12 }}
+                  className="h-full w-full"
+                >
+                  <SideCompactView
+                    retracted={sideRetracted}
+                    media={media}
+                    primaryAgent={primaryAgent}
+                    pomoActive={
+                      pomoRunning ? { remainingSec: pomoRemainingSec, phase: pomoPhase } : null
+                    }
+                    meetingRecording={
+                      meetingRecorder.isRecording
+                        ? {
+                            isRecording: meetingRecorder.isRecording,
+                            isPaused: meetingRecorder.isPaused,
+                            elapsedSec: meetingRecorder.elapsedSec,
+                            audioLevel: meetingRecorder.audioLevel,
+                          }
+                        : null
+                    }
+                    notification={notification}
+                    hud={hud}
+                    shelfCount={shelfCount}
+                    unreadFoldedCount={unreadFoldedCount}
+                    isSkillRunning={isSkillRunning}
+                    companionPreset={settings.layout.companionPreset}
+                    companionMood={companionMood}
+                    hydrateSuggested={hydrateSuggested}
+                    onPetCompanion={() => void petCompanion(companionMood)}
+                    singMouthOpen={singMouthOpen}
+                    singEnergy={singEnergy}
+                    customCompanions={customCompanions}
+                    worklife={worklife}
+                    worklifePrivacyHidden={isWorklifePrivacyHidden}
+                  />
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="compact"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.12 }}
+                  className="h-full w-full"
+                >
+                  <CompactView
+                    media={media}
+                    primaryAgent={primaryAgent}
+                    pomoActive={
+                      pomoRunning ? { remainingSec: pomoRemainingSec, phase: pomoPhase } : null
+                    }
+                    meetingRecording={
+                      meetingRecorder.isRecording
+                        ? {
+                            isRecording: meetingRecorder.isRecording,
+                            isPaused: meetingRecorder.isPaused,
+                            elapsedSec: meetingRecorder.elapsedSec,
+                            audioLevel: meetingRecorder.audioLevel,
+                          }
+                        : null
+                    }
+                    notification={notification}
+                    hud={hud}
+                    shelfCount={shelfCount}
+                    unreadFoldedCount={unreadFoldedCount}
+                    isSkillRunning={isSkillRunning}
+                    isSplit={mode === 'split'}
+                    companionPreset={settings.layout.companionPreset}
+                    companionMood={companionMood}
+                    hydrateSuggested={hydrateSuggested}
+                    onPetCompanion={() => void petCompanion(companionMood)}
+                    singMouthOpen={singMouthOpen}
+                    singEnergy={singEnergy}
+                    customCompanions={customCompanions}
+                    worklife={worklife}
+                    worklifePrivacyHidden={isWorklifePrivacyHidden}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </motion.div>
+
+          {/* P7 Concurrent Split Satellite (Meeting > Active Agent Ring > Pomodoro Ring) */}
+          <AnimatePresence onExitComplete={requestHitBoxSync}>
+            {(satelliteMeeting || satelliteAgent || satellitePomodoro) && (
+              <SplitSatellite
+                ref={satelliteRef}
+                task={satelliteAgent}
+                pomodoro={satellitePomodoro}
+                meeting={satelliteMeeting}
+                onLayoutSync={requestHitBoxSync}
+                onClick={() => {
+                  clearTimers();
+                  if (satelliteMeeting) {
+                    if (satelliteMeeting.joinUrl) {
+                      void useCalendarStore.getState().openJoin(satelliteMeeting.joinUrl);
+                    } else {
+                      setExpanded(true, 'media');
+                    }
+                    return;
                   }
-                  meetingRecording={
-                    meetingRecorder.isRecording
-                      ? {
-                          isRecording: meetingRecorder.isRecording,
-                          isPaused: meetingRecorder.isPaused,
-                          elapsedSec: meetingRecorder.elapsedSec,
-                          audioLevel: meetingRecorder.audioLevel,
-                        }
-                      : null
-                  }
-                  notification={notification}
-                  hud={hud}
-                  shelfCount={shelfCount}
-                  unreadFoldedCount={unreadFoldedCount}
-                  isSkillRunning={isSkillRunning}
-                  isSplit={mode === 'split'}
-                  companionPreset={settings.layout.companionPreset}
-                  companionMood={companionMood}
-                  hydrateSuggested={hydrateSuggested}
-                  onPetCompanion={() => void petCompanion(companionMood)}
-                  singMouthOpen={singMouthOpen}
-                  singEnergy={singEnergy}
-                  customCompanions={customCompanions}
-                  worklife={worklife}
-                  worklifePrivacyHidden={isWorklifePrivacyHidden}
-                />
-              </motion.div>
+                  setExpanded(true, satelliteAgent ? 'agent' : 'media');
+                }}
+              />
             )}
           </AnimatePresence>
-        </motion.div>
+        </div>
 
-        {/* P7 Concurrent Split Satellite (Meeting > Active Agent Ring > Pomodoro Ring) */}
-        <AnimatePresence onExitComplete={requestHitBoxSync}>
-          {(satelliteMeeting || satelliteAgent || satellitePomodoro) && (
-            <SplitSatellite
-              ref={satelliteRef}
-              task={satelliteAgent}
-              pomodoro={satellitePomodoro}
-              meeting={satelliteMeeting}
-              onLayoutSync={requestHitBoxSync}
-              onClick={() => {
-                clearTimers();
-                if (satelliteMeeting) {
-                  if (satelliteMeeting.joinUrl) {
-                    void useCalendarStore.getState().openJoin(satelliteMeeting.joinUrl);
-                  } else {
-                    setExpanded(true, 'media');
-                  }
-                  return;
-                }
-                setExpanded(true, satelliteAgent ? 'agent' : 'media');
-              }}
-            />
+        {/* Live Dock Snap Preview Pill while dragging */}
+        <AnimatePresence>
+          {isDraggingIsland && (
+            <motion.div
+              key={dragPreviewLabel}
+              initial={{ opacity: 0, y: -4, scale: 0.94 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.94 }}
+              transition={{ duration: 0.14 }}
+              className="pointer-events-none mt-1.5 whitespace-nowrap rounded-full bg-black/88 px-2.5 py-0.5 text-[10.5px] font-medium text-sky-200 ring-1 ring-sky-400/35 shadow-[0_6px_18px_rgba(0,0,0,0.65)]"
+            >
+              {dragPreviewLabel}
+            </motion.div>
           )}
         </AnimatePresence>
-      </div>
 
       {/* Magic Slot Streaming / Finished Artifact Card below main capsule */}
       <AnimatePresence onExitComplete={requestHitBoxSync}>
@@ -803,14 +1201,16 @@ export function IslandApp() {
         )}
       </AnimatePresence>
 
-      {/* Subtle floating single-line lyrics (strictly pointer-events-none) */}
-      {settings.layout.showLyrics &&
+      {/* Subtle floating single-line lyrics (strictly pointer-events-none, top dock only) */}
+      {effectiveDockEdge === 'top' &&
+        settings.layout.showLyrics &&
         !showResultCard &&
         !showMeetingPrompt &&
         !showPettingBubble &&
         !showWoodenFishBubble && (
           <LyricStrip lyricLine={media?.lyricLine} visible={showFloatingLyrics} />
         )}
+      </div>
     </div>
   );
 }

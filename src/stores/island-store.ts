@@ -1,12 +1,16 @@
 import { create } from 'zustand';
 import {
+  COMMANDS,
   EVENTS,
+  type DisplayMetrics,
   type HudEvent,
+  type IslandDragPreviewPayload,
   type IslandMode,
   type IslandNotificationPayload,
   type NativeDropPayload,
 } from '@contracts/ipc';
 import {
+  invokeCommand,
   listenCompanionPetBroadcast,
   listenDemoResetBroadcast,
   listenEvent,
@@ -63,9 +67,16 @@ interface IslandStoreState {
   // Fullscreen avoidance (Windows parity)
   fullscreenHidden: boolean;
 
+  // Movable three-edge dock metrics & drag preview
+  displayMetrics: DisplayMetrics | null;
+  dragPreview: IslandDragPreviewPayload | null;
+
   // Actions
   setHovered: (hovered: boolean) => void;
   setFullscreenHidden: (hidden: boolean) => void;
+  setDisplayMetrics: (metrics: DisplayMetrics | null) => void;
+  loadDisplayMetrics: () => Promise<void>;
+  setDragPreview: (preview: IslandDragPreviewPayload | null) => void;
   setExpanded: (expanded: boolean, tab?: ExpandedTab) => void;
   togglePinned: () => void;
   setActiveTab: (tab: ExpandedTab) => void;
@@ -96,10 +107,25 @@ export const useIslandStore = create<IslandStoreState>((set, get) => ({
   notification: null,
   hud: null,
   fullscreenHidden: false,
+  displayMetrics: null,
+  dragPreview: null,
 
   setHovered: (hovered) => set({ isHovered: hovered }),
 
   setFullscreenHidden: (hidden) => set({ fullscreenHidden: hidden }),
+
+  setDisplayMetrics: (metrics) => set({ displayMetrics: metrics }),
+
+  loadDisplayMetrics: async () => {
+    try {
+      const metrics = await invokeCommand(COMMANDS.GET_DISPLAY_METRICS);
+      set({ displayMetrics: metrics });
+    } catch {
+      // Ignore startup errors before window is ready
+    }
+  },
+
+  setDragPreview: (preview) => set({ dragPreview: preview?.active ? preview : null }),
 
   setExpanded: (expanded, tab) => {
     if (!expanded) {
@@ -378,11 +404,15 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
     useMeetingStore.getState().loadOfflineModelStatus(),
     useUpdaterStore.getState().loadStatus(),
     useCompanionStore.getState().loadCustomCompanions(),
+    useIslandStore.getState().loadDisplayMetrics(),
   ]);
 
   const unlisteners = await Promise.all([
     listenEvent(EVENTS.DRAG_WAKE, (payload) => {
       useIslandStore.getState().setDragWake(payload.active, payload.cursorX);
+    }),
+    listenEvent(EVENTS.ISLAND_DRAG_PREVIEW, (payload) => {
+      useIslandStore.getState().setDragPreview(payload);
     }),
     listenEvent(EVENTS.FULLSCREEN_CHANGED, (payload) => {
       useIslandStore.getState().setFullscreenHidden(payload.hidden);
@@ -491,6 +521,7 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
       const prevExcluded = prevSettings.teleprompter.excludeFromCapture;
       const prevLocalModelId = prevSettings.stt?.localModelId;
       useSettingsStore.getState().applyExternalSettings(settings);
+      void useIslandStore.getState().loadDisplayMetrics();
       const nextExcluded = settings.teleprompter.excludeFromCapture;
       if (nextExcluded !== prevExcluded || useTeleprompterStore.getState().isOpen) {
         void useTeleprompterStore

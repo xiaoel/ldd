@@ -35,6 +35,23 @@ impl HitRect {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockEdge {
+    #[default]
+    Top,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IslandDragPreviewPayload {
+    pub active: bool,
+    pub target_edge: DockEdge,
+    pub target_ratio: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayMetrics {
@@ -50,6 +67,8 @@ pub struct DisplayMetrics {
     pub notch_rect: Option<HitRect>,
     pub canvas_origin_x: f64,
     pub canvas_origin_y: f64,
+    pub anchor_local_x: f64,
+    pub anchor_local_y: f64,
 }
 
 // ============================================================================
@@ -1163,11 +1182,21 @@ fn default_layout_true() -> bool {
     true
 }
 
+fn default_dock_position_ratio() -> f64 {
+    0.5
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IslandLayoutSettings {
     pub display_index: usize,
     pub top_offset_px: i32,
+    #[serde(default)]
+    pub dock_edge: DockEdge,
+    #[serde(default = "default_dock_position_ratio")]
+    pub dock_position_ratio: f64,
+    #[serde(default)]
+    pub side_auto_retract: bool,
     pub auto_hide_in_fullscreen: bool,
     pub fullscreen_whitelist: Vec<String>,
     pub show_lyrics: bool,
@@ -1183,6 +1212,9 @@ impl Default for IslandLayoutSettings {
         Self {
             display_index: 0,
             top_offset_px: 6,
+            dock_edge: DockEdge::Top,
+            dock_position_ratio: default_dock_position_ratio(),
+            side_auto_retract: false,
             auto_hide_in_fullscreen: true,
             fullscreen_whitelist: vec![
                 "Code.exe".to_string(),
@@ -1451,6 +1483,9 @@ pub struct PartialLlmProviderSettings {
 pub struct PartialIslandLayoutSettings {
     pub display_index: Option<usize>,
     pub top_offset_px: Option<i32>,
+    pub dock_edge: Option<DockEdge>,
+    pub dock_position_ratio: Option<f64>,
+    pub side_auto_retract: Option<bool>,
     pub auto_hide_in_fullscreen: Option<bool>,
     pub fullscreen_whitelist: Option<Vec<String>>,
     pub show_lyrics: Option<bool>,
@@ -1532,6 +1567,17 @@ impl AppSettings {
             }
             if let Some(v) = layout.top_offset_px {
                 self.layout.top_offset_px = v.clamp(0, 64);
+            }
+            if let Some(v) = layout.dock_edge {
+                self.layout.dock_edge = v;
+            }
+            if let Some(v) = layout.dock_position_ratio {
+                if v.is_finite() {
+                    self.layout.dock_position_ratio = v.clamp(0.0, 1.0);
+                }
+            }
+            if let Some(v) = layout.side_auto_retract {
+                self.layout.side_auto_retract = v;
             }
             if let Some(v) = layout.auto_hide_in_fullscreen {
                 self.layout.auto_hide_in_fullscreen = v;
@@ -2030,5 +2076,54 @@ mod tests {
 
         let serialized = serde_json::to_value(&settings.layout).unwrap();
         assert_eq!(serialized["clickToExpand"], false);
+    }
+
+    #[test]
+    fn dock_layout_settings_migrate_cleanly_and_clamp_ratio() {
+        let defaults = IslandLayoutSettings::default();
+        assert_eq!(defaults.dock_edge, DockEdge::Top);
+        assert!((defaults.dock_position_ratio - 0.5).abs() < 1e-9);
+        assert!(!defaults.side_auto_retract);
+
+        let legacy: IslandLayoutSettings =
+            serde_json::from_str(r#"{"companionPreset":"cat","topOffsetPx":8}"#).unwrap();
+        assert_eq!(legacy.dock_edge, DockEdge::Top);
+        assert!((legacy.dock_position_ratio - 0.5).abs() < 1e-9);
+        assert!(!legacy.side_auto_retract);
+
+        let mut settings = AppSettings::default();
+        settings.apply_patch(PartialAppSettings {
+            layout: Some(PartialIslandLayoutSettings {
+                dock_edge: Some(DockEdge::Left),
+                dock_position_ratio: Some(1.8),
+                side_auto_retract: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(settings.layout.dock_edge, DockEdge::Left);
+        assert!((settings.layout.dock_position_ratio - 1.0).abs() < 1e-9);
+        assert!(settings.layout.side_auto_retract);
+
+        // NaN / Inf must be rejected and preserve previous valid ratio.
+        settings.apply_patch(PartialAppSettings {
+            layout: Some(PartialIslandLayoutSettings {
+                dock_position_ratio: Some(f64::NAN),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!((settings.layout.dock_position_ratio - 1.0).abs() < 1e-9);
+
+        settings.apply_patch(PartialAppSettings {
+            layout: Some(PartialIslandLayoutSettings {
+                dock_edge: Some(DockEdge::Right),
+                dock_position_ratio: Some(-0.4),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(settings.layout.dock_edge, DockEdge::Right);
+        assert!((settings.layout.dock_position_ratio - 0.0).abs() < 1e-9);
     }
 }

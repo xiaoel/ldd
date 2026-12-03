@@ -4,11 +4,16 @@ import { invokeCommand } from './tauri-bridge';
 
 const CANVAS_WIDTH = 820;
 const CANVAS_HEIGHT = 640;
-const HIT_PADDING_PX = 6;
+const HIT_PADDING_PX = 2;
 const THROTTLE_MS = 30;
 
 function collectHitRects(refs: Array<RefObject<HTMLElement | null>>): HitRect[] {
   const rects: HitRect[] = [];
+  const canvasW =
+    typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : CANVAS_WIDTH;
+  const canvasH =
+    typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : CANVAS_HEIGHT;
+
   for (const ref of refs) {
     const el = ref.current;
     if (!el || !el.isConnected) continue;
@@ -21,8 +26,8 @@ function collectHitRects(refs: Array<RefObject<HTMLElement | null>>): HitRect[] 
 
     const x = Math.max(0, Math.floor(r.left - HIT_PADDING_PX));
     const y = Math.max(0, Math.floor(r.top - HIT_PADDING_PX));
-    const right = Math.min(CANVAS_WIDTH, Math.ceil(r.right + HIT_PADDING_PX));
-    const bottom = Math.min(CANVAS_HEIGHT, Math.ceil(r.bottom + HIT_PADDING_PX));
+    const right = Math.min(canvasW, Math.ceil(r.right + HIT_PADDING_PX));
+    const bottom = Math.min(canvasH, Math.ceil(r.bottom + HIT_PADDING_PX));
     const width = Math.max(0, right - x);
     const height = Math.max(0, bottom - y);
 

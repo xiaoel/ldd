@@ -16,13 +16,13 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tracing::{info, warn};
 use tracing_subscriber::{fmt, EnvFilter};
 
-use crate::commands::open_or_focus_settings;
+use crate::commands::{open_or_focus_settings, reset_island_position_inner};
 use crate::core::calendar::CalendarService;
 use crate::core::clipboard::ClipboardService;
 use crate::core::companion::CompanionTracker;
 use crate::core::fullscreen::FullscreenWatcher;
 use crate::core::guard::NotificationGuardService;
-use crate::core::hit_test::{classify_drop_zone, HitTestController};
+use crate::core::hit_test::HitTestController;
 use crate::core::lyrics::LyricsService;
 use crate::core::mcp::McpService;
 use crate::core::meeting::MeetingService;
@@ -36,14 +36,16 @@ use crate::core::teleprompter::TeleprompterService;
 use crate::core::updater::UpdaterService;
 use crate::events::EventBus;
 use crate::models::{
-    DragWakePayload, ForegroundContext, NativeDropPayload, QuickAskTogglePayload,
-    QuickAskToggleSource, TeleprompterTogglePayload, TeleprompterToggleSource,
+    now_millis, DragWakePayload, ForegroundContext, IslandNotificationPayload, NativeDropPayload,
+    NotificationTone, QuickAskTogglePayload, QuickAskToggleSource, TeleprompterTogglePayload,
+    TeleprompterToggleSource,
 };
 use crate::platform::create_platform_adapter;
 use crate::state::AppState;
 
 const TRAY_ID: &str = "island-ai-tray";
 const MENU_TOGGLE_ISLAND: &str = "toggle_island";
+const MENU_RESET_ISLAND_POSITION: &str = "reset_island_position";
 const MENU_TOGGLE_TELEPROMPTER: &str = "toggle_teleprompter";
 const MENU_OPEN_QUICK_ASK: &str = "open_quick_ask";
 const MENU_OPEN_SETTINGS: &str = "open_settings";
@@ -138,8 +140,24 @@ pub fn run() {
                     &island_win,
                     settings.layout.display_index,
                     settings.layout.top_offset_px,
+                    settings.layout.dock_edge,
+                    settings.layout.dock_position_ratio,
                 ) {
                     warn!(error = %err, "Failed to configure island native window properties");
+                }
+                if let Ok(metrics) = platform.get_display_metrics(
+                    &island_win,
+                    settings.layout.display_index,
+                    settings.layout.top_offset_px,
+                    settings.layout.dock_edge,
+                    settings.layout.dock_position_ratio,
+                ) {
+                    hit_test.set_dock_state(
+                        settings.layout.dock_edge,
+                        settings.layout.dock_position_ratio,
+                        metrics.anchor_local_x,
+                        metrics.anchor_local_y,
+                    );
                 }
                 hit_test.invalidate_geometry_cache();
 
@@ -148,7 +166,13 @@ pub fn run() {
                     settings.teleprompter.exclude_from_capture,
                 );
 
-                hit_test.start_polling(island_win.clone(), platform.clone(), events.clone());
+                hit_test.start_polling(
+                    island_win.clone(),
+                    platform.clone(),
+                    events.clone(),
+                    state.storage.clone(),
+                    mcp.clone(),
+                );
                 attach_native_drop_listener(&island_win, hit_test.clone(), events.clone());
             } else {
                 warn!("Main window 'island' was not found during setup");
@@ -211,6 +235,9 @@ pub fn run() {
             commands::set_island_focusable,
             commands::set_capture_excluded,
             commands::get_display_metrics,
+            commands::start_island_drag,
+            commands::set_island_top_center_override,
+            commands::reset_island_position,
             commands::media_get_snapshot,
             commands::media_control,
             commands::shelf_list,
@@ -422,7 +449,7 @@ fn attach_native_drop_listener(
                 }
                 DragDropEvent::Drop { paths, position } => {
                     let local_x = position.x / scale;
-                    let zone = classify_drop_zone(local_x);
+                    let zone = hit_test.classify_drop_zone(local_x);
                     let path_strings: Vec<String> = paths
                         .iter()
                         .map(|p| p.to_string_lossy().to_string())
@@ -455,6 +482,14 @@ fn setup_system_tray(
     let toggle_item =
         MenuItem::with_id(app, MENU_TOGGLE_ISLAND, "显示 / 隐藏灵动岛", true, None::<&str>)
             .map_err(|e| format!("Failed to create toggle menu item: {e}"))?;
+    let reset_pos_item = MenuItem::with_id(
+        app,
+        MENU_RESET_ISLAND_POSITION,
+        "重置灵动岛位置（顶部居中）",
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| format!("Failed to create reset position menu item: {e}"))?;
     let quick_ask_label = format!("AI 闪念 ({quick_ask_shortcut})");
     let quick_ask_item = MenuItem::with_id(
         app,
@@ -491,6 +526,7 @@ fn setup_system_tray(
         app,
         &[
             &toggle_item,
+            &reset_pos_item,
             &quick_ask_item,
             &teleprompter_item,
             &settings_item,
@@ -512,6 +548,26 @@ fn setup_system_tray(
                         let _ = win.hide();
                     } else {
                         let _ = win.show();
+                    }
+                }
+            }
+            MENU_RESET_ISLAND_POSITION => {
+                if let Some(win) = app.get_webview_window("island") {
+                    if !win.is_visible().unwrap_or(true) {
+                        let _ = win.show();
+                    }
+                }
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Err(err) = reset_island_position_inner(app, &state) {
+                        warn!(error = %err, "Failed to reset island position from tray");
+                    } else {
+                        state.events.emit_notify(IslandNotificationPayload {
+                            id: format!("reset_pos_{}", now_millis()),
+                            title: "已复位到顶部居中".to_string(),
+                            body: None,
+                            tone: NotificationTone::Good,
+                            created_at: now_millis(),
+                        });
                     }
                 }
             }

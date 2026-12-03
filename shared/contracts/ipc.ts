@@ -11,6 +11,13 @@
 // ============================================================================
 
 export type IslandMode = 'compact' | 'split' | 'expanded' | 'drag_morph' | 'modal';
+export type DockEdge = 'top' | 'left' | 'right';
+
+export interface IslandDragPreviewPayload {
+  active: boolean;
+  targetEdge: DockEdge;
+  targetRatio: number;
+}
 
 export interface HitRect {
   x: number;
@@ -35,9 +42,12 @@ export interface DisplayMetrics {
   hasNotch: boolean;
   /** Hardware notch rectangle in screen logical coordinates, if present */
   notchRect?: HitRect | null;
-  /** Computed top-center island canvas origin in screen logical coordinates */
+  /** Computed island canvas origin in screen logical coordinates */
   canvasOriginX: number;
   canvasOriginY: number;
+  /** Anchor coordinate of the compact capsule center in canvas-local logical pixels */
+  anchorLocalX?: number;
+  anchorLocalY?: number;
 }
 
 // ============================================================================
@@ -590,6 +600,12 @@ export interface IslandLayoutSettings {
   displayIndex: number;
   /** Top offset in logical px (0 = flush to top, 6 = default floating) */
   topOffsetPx: number;
+  /** Docked monitor edge ('top' | 'left' | 'right', default: 'top') */
+  dockEdge?: DockEdge;
+  /** Normalized position ratio 0..1 along the docked edge (default: 0.5) */
+  dockPositionRatio?: number;
+  /** Auto-retract side-docked capsule to a thin strip after 3s idle (default: false) */
+  sideAutoRetract?: boolean;
   /** Hide automatically when a fullscreen game/video is active */
   autoHideInFullscreen: boolean;
   /** Process names allowed to keep the island visible in fullscreen */
@@ -709,6 +725,9 @@ export const COMMANDS = {
   SET_ISLAND_INTERACTION_HIDDEN: 'set_island_interaction_hidden',
   SET_CAPTURE_EXCLUDED: 'set_capture_excluded',
   GET_DISPLAY_METRICS: 'get_display_metrics',
+  START_ISLAND_DRAG: 'start_island_drag',
+  SET_ISLAND_TOP_CENTER_OVERRIDE: 'set_island_top_center_override',
+  RESET_ISLAND_POSITION: 'reset_island_position',
   OPEN_SETTINGS_WINDOW: 'open_settings_window',
 
   // Windows parity: autostart, URL open & region screenshot
@@ -825,6 +844,7 @@ export type CommandName = (typeof COMMANDS)[keyof typeof COMMANDS];
 
 export const EVENTS = {
   DRAG_WAKE: 'island://drag-wake',
+  ISLAND_DRAG_PREVIEW: 'island://drag-preview',
   FULLSCREEN_CHANGED: 'island://fullscreen-changed',
   NATIVE_DROP: 'island://native-drop',
   ISLAND_NOTIFY: 'island://notify',
@@ -884,6 +904,18 @@ export interface CommandContractMap {
   [COMMANDS.GET_DISPLAY_METRICS]: {
     args: Record<string, never>;
     result: DisplayMetrics;
+  };
+  [COMMANDS.START_ISLAND_DRAG]: {
+    args: { grabLocalX: number; grabLocalY: number };
+    result: void;
+  };
+  [COMMANDS.SET_ISLAND_TOP_CENTER_OVERRIDE]: {
+    args: { active: boolean };
+    result: DisplayMetrics;
+  };
+  [COMMANDS.RESET_ISLAND_POSITION]: {
+    args: Record<string, never>;
+    result: AppSettings;
   };
   [COMMANDS.OPEN_SETTINGS_WINDOW]: {
     args: Record<string, never>;
@@ -1195,6 +1227,7 @@ export interface CommandContractMap {
 
 export interface EventPayloadMap {
   [EVENTS.DRAG_WAKE]: DragWakePayload;
+  [EVENTS.ISLAND_DRAG_PREVIEW]: IslandDragPreviewPayload;
   [EVENTS.FULLSCREEN_CHANGED]: FullscreenChangedPayload;
   [EVENTS.NATIVE_DROP]: NativeDropPayload;
   [EVENTS.ISLAND_NOTIFY]: IslandNotificationPayload;

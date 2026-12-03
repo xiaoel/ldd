@@ -52,6 +52,7 @@ import {
   type AgentTaskState,
   type CalendarSettings,
   type CustomCompanionItem,
+  type DockEdge,
   type ForegroundContext,
   type GuardSettings,
   type MediaSnapshot,
@@ -248,6 +249,7 @@ export function SettingsApp() {
   const loadSettings = useSettingsStore((s) => s.loadSettings);
   const loadMcpInfo = useSettingsStore((s) => s.loadMcpInfo);
   const updateSettings = useSettingsStore((s) => s.updateSettings);
+  const applyExternalSettings = useSettingsStore((s) => s.applyExternalSettings);
   const setApiKey = useSettingsStore((s) => s.setApiKey);
   const setSttApiKey = useSettingsStore((s) => s.setSttApiKey);
 
@@ -1588,11 +1590,98 @@ export function SettingsApp() {
 
             <div className="divide-y divide-white/[0.06] rounded-2xl bg-[#121317] ring-1 ring-white/[0.08]">
               <div className="p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[13px] font-medium text-zinc-100">停靠边缘与位置</div>
+                    <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                      按住灵动岛胶囊拖动可直接换边与滑动停靠，左右两侧自动变形为 42px 贴边竖胶囊
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void (async () => {
+                        try {
+                          const updated = await invokeCommand(COMMANDS.RESET_ISLAND_POSITION);
+                          applyExternalSettings(updated);
+                          showToast('已复位到顶部居中');
+                        } catch (err) {
+                          const msg = err instanceof Error ? err.message : String(err || '复位失败');
+                          showToast(`复位位置失败：${msg}`, true);
+                        }
+                      })();
+                    }}
+                    className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-white/[0.06] px-2.5 py-1.5 text-[11.5px] font-medium text-zinc-200 ring-1 ring-white/[0.09] transition hover:bg-white/[0.12]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 text-zinc-300" />
+                    <span>一键复位顶部居中</span>
+                  </button>
+                </div>
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'top', label: '顶部（横向胶囊）' },
+                      { id: 'left', label: '左侧（贴边竖胶囊）' },
+                      { id: 'right', label: '右侧（贴边竖胶囊）' },
+                    ] as Array<{ id: DockEdge; label: string }>
+                  ).map((opt) => {
+                    const active = (settings.layout.dockEdge ?? 'top') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          void (async () => {
+                            try {
+                              await updateSettings({ layout: { dockEdge: opt.id } });
+                            } catch (err) {
+                              const msg =
+                                err instanceof Error ? err.message : String(err || '切换失败');
+                              showToast(`切换停靠边缘失败：${msg}`, true);
+                            }
+                          })();
+                        }}
+                        className={`cursor-pointer rounded-xl px-3 py-2 text-[12px] font-medium transition ${
+                          active
+                            ? 'bg-zinc-100 text-zinc-950 shadow-sm'
+                            : 'bg-white/[0.04] text-zinc-300 ring-1 ring-white/[0.07] hover:bg-white/[0.09]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div>
+                  <div className="text-[13px] font-medium text-zinc-100">侧边空闲自动缩窄</div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    停靠在左/右边缘且无交互 3 秒后缩为 10px 状态微光条，鼠标移近边缘自动滑出
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={Boolean(settings.layout.sideAutoRetract)}
+                  onChange={(v) => {
+                    void (async () => {
+                      try {
+                        await updateSettings({ layout: { sideAutoRetract: v } });
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : String(err || '保存失败');
+                        showToast(`更新侧边自动缩窄失败：${msg}`, true);
+                      }
+                    })();
+                  }}
+                />
+              </div>
+
+              <div className="p-4">
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="text-[13px] font-medium text-zinc-100">顶部悬浮间距</div>
                     <div className="mt-0.5 text-[11.5px] text-zinc-400">
-                      设为 0px 紧贴屏幕顶部边缘，默认 6px 呈现轻盈悬浮感
+                      仅顶部停靠生效：设为 0px 紧贴屏幕顶部边缘，默认 6px 呈现轻盈悬浮感
                     </div>
                   </div>
                   <span className="font-mono-num rounded-lg bg-white/[0.06] px-2.5 py-1 text-[12px] font-medium text-zinc-100 ring-1 ring-white/[0.08]">

@@ -15,7 +15,7 @@ const FILTER_TABS: Array<{ id: FilterPreset; label: string }> = [
   { id: 'text/plain', label: '文本' },
 ];
 
-export function DragMorphView() {
+export function DragMorphView({ splitMidX = 410 }: { splitMidX?: number }) {
   const dragCursorX = useIslandStore((s) => s.dragCursorX);
   const selectedDragSkillId = useIslandStore((s) => s.selectedDragSkillId);
   const setSelectedDragSkillId = useIslandStore((s) => s.setSelectedDragSkillId);
@@ -28,9 +28,9 @@ export function DragMorphView() {
   const [hoverZone, setHoverZone] = useState<'shelf' | 'magic' | null>(null);
   const [mimeFilter, setMimeFilter] = useState<FilterPreset>('all');
 
-  // Canvas center is 410px (half of 820px); infer active side from cursorX when native dragging
+  // Infer active side relative to the DragMorph panel's horizontal midpoint in canvas coordinates.
   const activeSide: 'shelf' | 'magic' =
-    hoverZone ?? (dragCursorX < 410 ? 'shelf' : 'magic');
+    hoverZone ?? (dragCursorX < splitMidX ? 'shelf' : 'magic');
 
   const visibleSkills =
     mimeFilter === 'all'

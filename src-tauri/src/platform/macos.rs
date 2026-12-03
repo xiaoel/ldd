@@ -39,11 +39,11 @@ use objc2_foundation::{
 use tracing::{debug, info, warn};
 
 use crate::models::{
-    now_millis, AvDeviceState, DisplayMetrics, ForegroundContext, HitRect, MediaCommand,
+    now_millis, AvDeviceState, DisplayMetrics, DockEdge, ForegroundContext, HitRect, MediaCommand,
     MediaControlAction, MediaSnapshot, SystemMetrics,
 };
 use crate::platform::{
-    classify_app_category, ClipboardReadResult, PlatformAdapter, ISLAND_CANVAS_WIDTH,
+    classify_app_category, compute_canvas_placement, ClipboardReadResult, PlatformAdapter,
 };
 
 const LAUNCH_AGENT_LABEL: &str = "ai.island.desktop";
@@ -474,8 +474,16 @@ impl PlatformAdapter for MacosPlatformAdapter {
         window: &tauri::WebviewWindow,
         display_index: usize,
         top_offset_px: i32,
+        dock_edge: DockEdge,
+        dock_position_ratio: f64,
     ) -> Result<(), String> {
-        let metrics = self.get_display_metrics(window, display_index, top_offset_px)?;
+        let metrics = self.get_display_metrics(
+            window,
+            display_index,
+            top_offset_px,
+            dock_edge,
+            dock_position_ratio,
+        )?;
         let _ = window.set_position(tauri::LogicalPosition::new(
             metrics.canvas_origin_x,
             metrics.canvas_origin_y,
@@ -519,9 +527,22 @@ impl PlatformAdapter for MacosPlatformAdapter {
             y = metrics.canvas_origin_y,
             scale = metrics.scale_factor,
             has_notch = metrics.has_notch,
+            ?dock_edge,
             "Configured macOS island window"
         );
         Ok(())
+    }
+
+    fn move_island_window_logical(
+        &self,
+        window: &tauri::WebviewWindow,
+        logical_x: f64,
+        logical_y: f64,
+        _scale_factor: f64,
+    ) -> Result<(), String> {
+        window
+            .set_position(tauri::LogicalPosition::new(logical_x, logical_y))
+            .map_err(|e| format!("Failed to move macOS island window: {e}"))
     }
 
     fn set_window_focusable(
@@ -595,6 +616,8 @@ impl PlatformAdapter for MacosPlatformAdapter {
         window: &tauri::WebviewWindow,
         display_index: usize,
         _top_offset_px: i32,
+        dock_edge: DockEdge,
+        dock_position_ratio: f64,
     ) -> Result<DisplayMetrics, String> {
         let mon = Self::select_monitor(window, display_index)?;
         self.island_scale_bits
@@ -607,8 +630,16 @@ impl PlatformAdapter for MacosPlatformAdapter {
             mon.screen_height,
         );
 
-        let canvas_origin_x = mon.mon_x + ((mon.screen_width - ISLAND_CANVAS_WIDTH) / 2.0);
-        let canvas_origin_y = mon.mon_y;
+        let placement = compute_canvas_placement(
+            mon.mon_x,
+            mon.mon_y,
+            mon.screen_width,
+            mon.screen_height,
+            extra.safe_area_top,
+            extra.safe_area_bottom,
+            dock_edge,
+            dock_position_ratio,
+        );
 
         Ok(DisplayMetrics {
             display_id: mon.display_id,
@@ -620,8 +651,10 @@ impl PlatformAdapter for MacosPlatformAdapter {
             safe_area_bottom: extra.safe_area_bottom,
             has_notch: extra.has_notch,
             notch_rect: extra.notch_rect,
-            canvas_origin_x,
-            canvas_origin_y,
+            canvas_origin_x: placement.canvas_origin_x,
+            canvas_origin_y: placement.canvas_origin_y,
+            anchor_local_x: placement.anchor_local_x,
+            anchor_local_y: placement.anchor_local_y,
         })
     }
 

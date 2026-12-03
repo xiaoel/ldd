@@ -11,6 +11,7 @@ import {
   type CustomCompanionItem,
   type DailyStatsSummary,
   type DisplayMetrics,
+  type DockEdge,
   type EventName,
   type EventPayloadMap,
   type ForegroundContext,
@@ -262,6 +263,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   layout: {
     displayIndex: 0,
     topOffsetPx: 6,
+    dockEdge: 'top',
+    dockPositionRatio: 0.5,
+    sideAutoRetract: false,
     autoHideInFullscreen: true,
     fullscreenWhitelist: ['Code.exe', 'Cursor.exe', 'WindowsTerminal.exe'],
     showLyrics: true,
@@ -1053,6 +1057,58 @@ function runMockQuickAsk(req: QuickAskRequest): { runId: string } {
   return { runId };
 }
 
+function computeMockDisplayMetrics(dockEdge: DockEdge, ratioRaw: number): DisplayMetrics {
+  const screenWidth = typeof window !== 'undefined' ? window.innerWidth || 1920 : 1920;
+  const screenHeight = typeof window !== 'undefined' ? window.innerHeight || 1080 : 1080;
+  const scaleFactor = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const safeAreaTop = 0;
+  const safeAreaBottom = 48;
+  const ratio = Number.isFinite(ratioRaw) ? Math.max(0, Math.min(1, ratioRaw)) : 0.5;
+  const canvasW = 820;
+  const canvasH = 640;
+
+  let canvasOriginX = Math.max(0, Math.round((screenWidth - canvasW) / 2));
+  let canvasOriginY = 0;
+  let anchorLocalX = 410;
+  let anchorLocalY = 24;
+
+  if (dockEdge === 'top') {
+    const marginX = Math.min(140, screenWidth / 2);
+    const anchorX = marginX + ratio * Math.max(0, screenWidth - 2 * marginX);
+    const maxOriginX = Math.max(0, screenWidth - canvasW);
+    canvasOriginX = Math.max(0, Math.min(maxOriginX, anchorX - canvasW / 2));
+    anchorLocalX = Math.max(120, Math.min(canvasW - 120, anchorX - canvasOriginX));
+    anchorLocalY = 24;
+  } else {
+    canvasOriginX = dockEdge === 'left' ? 0 : Math.max(0, screenWidth - canvasW);
+    const workTop = safeAreaTop;
+    const workBottom = Math.max(workTop + 200, screenHeight - safeAreaBottom);
+    const workH = workBottom - workTop;
+    const marginY = Math.min(90, workH / 2);
+    const anchorY = workTop + marginY + ratio * Math.max(0, workH - 2 * marginY);
+    const maxOriginY = Math.max(0, workBottom - canvasH);
+    canvasOriginY = Math.max(Math.min(workTop, maxOriginY), Math.min(maxOriginY, anchorY - 180));
+    anchorLocalX = dockEdge === 'left' ? 21 : canvasW - 21;
+    anchorLocalY = Math.max(72, Math.min(canvasH - 72, anchorY - canvasOriginY));
+  }
+
+  return {
+    displayId: 'mock-primary',
+    name: 'Primary Display (Browser Preview)',
+    screenWidth,
+    screenHeight,
+    scaleFactor,
+    safeAreaTop,
+    safeAreaBottom,
+    hasNotch: false,
+    notchRect: null,
+    canvasOriginX,
+    canvasOriginY,
+    anchorLocalX,
+    anchorLocalY,
+  };
+}
+
 async function handleMockCommand<K extends CommandName>(
   cmd: K,
   args?: CommandContractMap[K]['args'],
@@ -1124,20 +1180,35 @@ async function handleMockCommand<K extends CommandName>(
     }
 
     case COMMANDS.GET_DISPLAY_METRICS: {
-      const metrics: DisplayMetrics = {
-        displayId: 'mock-primary',
-        name: 'Primary Display (Browser Preview)',
-        screenWidth: window.innerWidth || 1920,
-        screenHeight: window.innerHeight || 1080,
-        scaleFactor: window.devicePixelRatio || 1,
-        safeAreaTop: 0,
-        safeAreaBottom: 48,
-        hasNotch: false,
-        notchRect: null,
-        canvasOriginX: Math.max(0, Math.round(((window.innerWidth || 1920) - 820) / 2)),
-        canvasOriginY: 0,
+      return computeMockDisplayMetrics(
+        mockSettings.layout.dockEdge ?? 'top',
+        mockSettings.layout.dockPositionRatio ?? 0.5,
+      ) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.START_ISLAND_DRAG: {
+      return undefined as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.SET_ISLAND_TOP_CENTER_OVERRIDE: {
+      const active = (args as { active: boolean } | undefined)?.active ?? false;
+      const edge: DockEdge = active ? 'top' : (mockSettings.layout.dockEdge ?? 'top');
+      const ratio = active ? 0.5 : (mockSettings.layout.dockPositionRatio ?? 0.5);
+      return computeMockDisplayMetrics(edge, ratio) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.RESET_ISLAND_POSITION: {
+      mockSettings = {
+        ...mockSettings,
+        layout: {
+          ...mockSettings.layout,
+          dockEdge: 'top',
+          dockPositionRatio: 0.5,
+        },
       };
-      return metrics as CommandContractMap[K]['result'];
+      persistMockSettings();
+      void emitInternalCrossWindow(EVENTS.SETTINGS_UPDATED, structuredClone(mockSettings));
+      return structuredClone(mockSettings) as CommandContractMap[K]['result'];
     }
 
     case COMMANDS.MEDIA_GET_SNAPSHOT:

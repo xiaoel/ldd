@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::models::{
-    AppContextCategory, AvDeviceState, DisplayMetrics, ForegroundContext, MediaCommand,
+    AppContextCategory, AvDeviceState, DisplayMetrics, DockEdge, ForegroundContext, MediaCommand,
     MediaSnapshot, SystemMetrics,
 };
 
@@ -14,6 +14,126 @@ mod macos;
 pub const ISLAND_CANVAS_WIDTH: f64 = 820.0;
 pub const ISLAND_CANVAS_HEIGHT: f64 = 640.0;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CanvasPlacement {
+    pub canvas_origin_x: f64,
+    pub canvas_origin_y: f64,
+    pub anchor_local_x: f64,
+    pub anchor_local_y: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_canvas_placement(
+    mon_x: f64,
+    mon_y: f64,
+    screen_w: f64,
+    screen_h: f64,
+    safe_top: f64,
+    safe_bottom: f64,
+    dock_edge: DockEdge,
+    dock_position_ratio: f64,
+) -> CanvasPlacement {
+    let ratio = if dock_position_ratio.is_finite() {
+        dock_position_ratio.clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+
+    match dock_edge {
+        DockEdge::Top => {
+            let margin_x = 140.0_f64.min(screen_w / 2.0);
+            let span_x = (screen_w - 2.0 * margin_x).max(0.0);
+            let anchor_x = mon_x + margin_x + ratio * span_x;
+            let max_origin_x = (mon_x + screen_w - ISLAND_CANVAS_WIDTH).max(mon_x);
+            let canvas_origin_x = (anchor_x - ISLAND_CANVAS_WIDTH / 2.0).clamp(mon_x, max_origin_x);
+            let canvas_origin_y = mon_y;
+            let anchor_local_x =
+                (anchor_x - canvas_origin_x).clamp(120.0, ISLAND_CANVAS_WIDTH - 120.0);
+            CanvasPlacement {
+                canvas_origin_x,
+                canvas_origin_y,
+                anchor_local_x,
+                anchor_local_y: 24.0,
+            }
+        }
+        DockEdge::Left | DockEdge::Right => {
+            let canvas_origin_x = if dock_edge == DockEdge::Left {
+                mon_x
+            } else {
+                (mon_x + screen_w - ISLAND_CANVAS_WIDTH).max(mon_x)
+            };
+            let work_top = mon_y + safe_top.max(0.0);
+            let work_bottom = (mon_y + screen_h - safe_bottom.max(0.0)).max(work_top + 200.0);
+            let work_h = work_bottom - work_top;
+            let margin_y = 90.0_f64.min(work_h / 2.0);
+            let span_y = (work_h - 2.0 * margin_y).max(0.0);
+            let anchor_y = work_top + margin_y + ratio * span_y;
+            let max_origin_y = (work_bottom - ISLAND_CANVAS_HEIGHT).max(mon_y);
+            let min_origin_y = work_top.min(max_origin_y);
+            let canvas_origin_y = (anchor_y - 180.0).clamp(min_origin_y, max_origin_y);
+            let anchor_local_x = if dock_edge == DockEdge::Left {
+                21.0
+            } else {
+                ISLAND_CANVAS_WIDTH - 21.0
+            };
+            let anchor_local_y =
+                (anchor_y - canvas_origin_y).clamp(72.0, ISLAND_CANVAS_HEIGHT - 72.0);
+            CanvasPlacement {
+                canvas_origin_x,
+                canvas_origin_y,
+                anchor_local_x,
+                anchor_local_y,
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn snap_cursor_to_dock(
+    cursor_x: f64,
+    cursor_y: f64,
+    mon_x: f64,
+    mon_y: f64,
+    screen_w: f64,
+    screen_h: f64,
+    safe_top: f64,
+    safe_bottom: f64,
+) -> (DockEdge, f64) {
+    let d_top = (cursor_y - mon_y).max(0.0);
+    let d_left = (cursor_x - mon_x).max(0.0);
+    let d_right = (mon_x + screen_w - cursor_x).max(0.0);
+
+    let edge = if d_left <= 110.0 && d_left <= d_right && d_top >= 48.0 {
+        DockEdge::Left
+    } else if d_right <= 110.0 && d_right < d_left && d_top >= 48.0 {
+        DockEdge::Right
+    } else if d_top <= d_left && d_top <= d_right {
+        DockEdge::Top
+    } else if d_left <= d_right {
+        DockEdge::Left
+    } else {
+        DockEdge::Right
+    };
+
+    let ratio = match edge {
+        DockEdge::Top => {
+            let margin_x = 140.0_f64.min(screen_w / 2.0);
+            let span_x = (screen_w - 2.0 * margin_x).max(1.0);
+            ((cursor_x - mon_x - margin_x) / span_x).clamp(0.0, 1.0)
+        }
+        DockEdge::Left | DockEdge::Right => {
+            let work_top = mon_y + safe_top.max(0.0);
+            let work_bottom = (mon_y + screen_h - safe_bottom.max(0.0)).max(work_top + 200.0);
+            let work_h = work_bottom - work_top;
+            let margin_y = 90.0_f64.min(work_h / 2.0);
+            let span_y = (work_h - 2.0 * margin_y).max(1.0);
+            ((cursor_y - work_top - margin_y) / span_y).clamp(0.0, 1.0)
+        }
+    };
+
+    (edge, ratio)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardReadResult {
     Text(String),
@@ -23,12 +143,23 @@ pub enum ClipboardReadResult {
 
 pub trait PlatformAdapter: Send + Sync {
     /// Configure the main island window as non-activating, topmost, tool/floating panel
-    /// and position it at the top-center of the target display.
+    /// and position it according to the configured dock edge & ratio on the target display.
     fn configure_island_window(
         &self,
         window: &tauri::WebviewWindow,
         display_index: usize,
         top_offset_px: i32,
+        dock_edge: DockEdge,
+        dock_position_ratio: f64,
+    ) -> Result<(), String>;
+
+    /// Move the island window in logical screen coordinates without activating it.
+    fn move_island_window_logical(
+        &self,
+        window: &tauri::WebviewWindow,
+        logical_x: f64,
+        logical_y: f64,
+        scale_factor: f64,
     ) -> Result<(), String>;
 
     /// Dynamically toggle whether the island window can take keyboard focus.
@@ -45,12 +176,14 @@ pub trait PlatformAdapter: Send + Sync {
         excluded: bool,
     ) -> Result<bool, String>;
 
-    /// Query geometry, scale factor, safe area and notch metrics for the active display.
+    /// Query geometry, scale factor, safe area, notch and anchor metrics for the active display.
     fn get_display_metrics(
         &self,
         window: &tauri::WebviewWindow,
         display_index: usize,
         top_offset_px: i32,
+        dock_edge: DockEdge,
+        dock_position_ratio: f64,
     ) -> Result<DisplayMetrics, String>;
 
     /// Inspect currently focused foreground application context.
@@ -237,6 +370,18 @@ impl PlatformAdapter for FallbackPlatformAdapter {
         _window: &tauri::WebviewWindow,
         _display_index: usize,
         _top_offset_px: i32,
+        _dock_edge: DockEdge,
+        _dock_position_ratio: f64,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn move_island_window_logical(
+        &self,
+        _window: &tauri::WebviewWindow,
+        _logical_x: f64,
+        _logical_y: f64,
+        _scale_factor: f64,
     ) -> Result<(), String> {
         Ok(())
     }
@@ -261,8 +406,20 @@ impl PlatformAdapter for FallbackPlatformAdapter {
         &self,
         _window: &tauri::WebviewWindow,
         _display_index: usize,
-        top_offset_px: i32,
+        _top_offset_px: i32,
+        dock_edge: DockEdge,
+        dock_position_ratio: f64,
     ) -> Result<DisplayMetrics, String> {
+        let placement = compute_canvas_placement(
+            0.0,
+            0.0,
+            1920.0,
+            1080.0,
+            0.0,
+            48.0,
+            dock_edge,
+            dock_position_ratio,
+        );
         Ok(DisplayMetrics {
             display_id: "default".to_string(),
             name: "Default Display".to_string(),
@@ -270,11 +427,13 @@ impl PlatformAdapter for FallbackPlatformAdapter {
             screen_height: 1080.0,
             scale_factor: 1.0,
             safe_area_top: 0.0,
-            safe_area_bottom: 0.0,
+            safe_area_bottom: 48.0,
             has_notch: false,
             notch_rect: None,
-            canvas_origin_x: (1920.0 - ISLAND_CANVAS_WIDTH) / 2.0,
-            canvas_origin_y: top_offset_px as f64,
+            canvas_origin_x: placement.canvas_origin_x,
+            canvas_origin_y: placement.canvas_origin_y,
+            anchor_local_x: placement.anchor_local_x,
+            anchor_local_y: placement.anchor_local_y,
         })
     }
 
@@ -360,5 +519,80 @@ impl PlatformAdapter for FallbackPlatformAdapter {
 
     fn open_external_url(&self, _url: &str) -> Result<(), String> {
         Err("Opening external URLs is not supported on this platform".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_canvas_placement_handles_top_left_and_right_clamping() {
+        // Top center on 1920x1080
+        let top_mid = compute_canvas_placement(0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0, DockEdge::Top, 0.5);
+        assert!((top_mid.canvas_origin_x - 550.0).abs() < 1e-6);
+        assert!((top_mid.canvas_origin_y - 0.0).abs() < 1e-6);
+        assert!((top_mid.anchor_local_x - 410.0).abs() < 1e-6);
+        assert!((top_mid.anchor_local_y - 24.0).abs() < 1e-6);
+
+        // Top far left & far right clamp canvas origin within monitor bounds
+        let top_left = compute_canvas_placement(0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0, DockEdge::Top, 0.0);
+        assert!((top_left.canvas_origin_x - 0.0).abs() < 1e-6);
+        assert!((top_left.anchor_local_x - 140.0).abs() < 1e-6);
+
+        let top_right = compute_canvas_placement(0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0, DockEdge::Top, 1.0);
+        assert!((top_right.canvas_origin_x - (1920.0 - ISLAND_CANVAS_WIDTH)).abs() < 1e-6);
+        assert!((top_right.anchor_local_x - (1780.0 - (1920.0 - ISLAND_CANVAS_WIDTH))).abs() < 1e-6);
+
+        // Left dock top / mid / bottom
+        let left_top = compute_canvas_placement(0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0, DockEdge::Left, 0.0);
+        assert!((left_top.canvas_origin_x - 0.0).abs() < 1e-6);
+        assert!((left_top.canvas_origin_y - 0.0).abs() < 1e-6);
+        assert!((left_top.anchor_local_x - 21.0).abs() < 1e-6);
+        assert!((left_top.anchor_local_y - 90.0).abs() < 1e-6);
+
+        let left_bottom =
+            compute_canvas_placement(0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0, DockEdge::Left, 1.0);
+        assert!((left_bottom.canvas_origin_y - (1032.0 - ISLAND_CANVAS_HEIGHT)).abs() < 1e-6);
+        assert!(left_bottom.anchor_local_y <= ISLAND_CANVAS_HEIGHT - 72.0 + 1e-6);
+
+        // Right dock flushes canvas right edge to monitor right edge
+        let right_mid =
+            compute_canvas_placement(1920.0, 0.0, 1920.0, 1080.0, 0.0, 48.0, DockEdge::Right, 0.5);
+        assert!((right_mid.canvas_origin_x - (3840.0 - ISLAND_CANVAS_WIDTH)).abs() < 1e-6);
+        assert!((right_mid.anchor_local_x - (ISLAND_CANVAS_WIDTH - 21.0)).abs() < 1e-6);
+
+        // Non-finite ratio safely falls back to 0.5
+        let nan_case =
+            compute_canvas_placement(0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0, DockEdge::Top, f64::NAN);
+        assert!((nan_case.canvas_origin_x - 550.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn snap_cursor_to_dock_picks_closest_edge_and_resolves_corners() {
+        // Top center
+        let (edge, ratio) = snap_cursor_to_dock(960.0, 22.0, 0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0);
+        assert_eq!(edge, DockEdge::Top);
+        assert!((ratio - 0.5).abs() < 1e-6);
+
+        // Left edge middle
+        let (edge_l, ratio_l) =
+            snap_cursor_to_dock(35.0, 516.0, 0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0);
+        assert_eq!(edge_l, DockEdge::Left);
+        assert!((ratio_l - 0.5).abs() < 1e-6);
+
+        // Right edge middle
+        let (edge_r, _) = snap_cursor_to_dock(1885.0, 516.0, 0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0);
+        assert_eq!(edge_r, DockEdge::Right);
+
+        // Corner bias: close to right edge & >= 48px down -> Right beats Top
+        let (edge_tr, _) =
+            snap_cursor_to_dock(1840.0, 75.0, 0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0);
+        assert_eq!(edge_tr, DockEdge::Right);
+
+        // Very close to top bar (< 48px) and > 110px away from right edge -> Top
+        let (edge_top_near_right, _) =
+            snap_cursor_to_dock(1700.0, 20.0, 0.0, 0.0, 1920.0, 1080.0, 0.0, 48.0);
+        assert_eq!(edge_top_near_right, DockEdge::Top);
     }
 }

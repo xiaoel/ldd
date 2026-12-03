@@ -8,7 +8,7 @@ use tracing::{info, warn};
 
 use crate::models::{
     now_millis, today_start_millis, AgentTaskState, AppSettings, ApprovalDecision, AvDeviceState,
-    CalendarEvent, ClipboardItem, CustomCompanionItem, DailyStatsSummary, DisplayMetrics,
+    CalendarEvent, ClipboardItem, CustomCompanionItem, DailyStatsSummary, DisplayMetrics, DockEdge,
     ForegroundContext, GuardIngestPayload, GuardMessage, GuardMessagePriority,
     GuardSummaryResponse, HitRect, McpConnectionInfo, MediaCommand, MediaControlAction,
     MediaSnapshot, MeetingAudioSource, MeetingNote, MeetingRecorderState,
@@ -70,11 +70,120 @@ pub fn get_display_metrics(
 ) -> Result<DisplayMetrics, String> {
     let win = island_window(&app)?;
     let settings = state.storage.load_settings();
-    state.platform.get_display_metrics(
+    let (dock_edge, dock_ratio) = state
+        .hit_test
+        .effective_dock(settings.layout.dock_edge, settings.layout.dock_position_ratio);
+    let metrics = state.platform.get_display_metrics(
         &win,
         settings.layout.display_index,
         settings.layout.top_offset_px,
-    )
+        dock_edge,
+        dock_ratio,
+    )?;
+    state.hit_test.set_dock_state(
+        dock_edge,
+        dock_ratio,
+        metrics.anchor_local_x,
+        metrics.anchor_local_y,
+    );
+    Ok(metrics)
+}
+
+#[tauri::command]
+pub fn start_island_drag(
+    grab_local_x: f64,
+    grab_local_y: f64,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .hit_test
+        .start_reposition_drag(grab_local_x, grab_local_y);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_island_top_center_override(
+    active: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DisplayMetrics, String> {
+    let win = island_window(&app)?;
+    let settings = state.storage.load_settings();
+    state.hit_test.set_top_center_override(active);
+    let (dock_edge, dock_ratio) = state
+        .hit_test
+        .effective_dock(settings.layout.dock_edge, settings.layout.dock_position_ratio);
+    let metrics = state.platform.get_display_metrics(
+        &win,
+        settings.layout.display_index,
+        settings.layout.top_offset_px,
+        dock_edge,
+        dock_ratio,
+    )?;
+    state.platform.move_island_window_logical(
+        &win,
+        metrics.canvas_origin_x,
+        metrics.canvas_origin_y,
+        metrics.scale_factor,
+    )?;
+    state.hit_test.set_dock_state(
+        dock_edge,
+        dock_ratio,
+        metrics.anchor_local_x,
+        metrics.anchor_local_y,
+    );
+    state.hit_test.invalidate_geometry_cache();
+    Ok(metrics)
+}
+
+pub(crate) fn reset_island_position_inner(
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<AppSettings, String> {
+    let mut settings = state.storage.load_settings();
+    settings.layout.dock_edge = DockEdge::Top;
+    settings.layout.dock_position_ratio = 0.5;
+    state.storage.save_settings(&settings)?;
+    settings.llm.has_api_key = state.storage.has_llm_api_key();
+    settings.stt.has_cloud_api_key = state.storage.has_stt_api_key();
+    settings.mcp_port = state.mcp.current_port();
+
+    state.hit_test.set_top_center_override(false);
+    if let Ok(win) = island_window(app) {
+        if let Err(err) = state.platform.configure_island_window(
+            &win,
+            settings.layout.display_index,
+            settings.layout.top_offset_px,
+            settings.layout.dock_edge,
+            settings.layout.dock_position_ratio,
+        ) {
+            warn!(error = %err, "Failed to reset island window position");
+        } else if let Ok(metrics) = state.platform.get_display_metrics(
+            &win,
+            settings.layout.display_index,
+            settings.layout.top_offset_px,
+            settings.layout.dock_edge,
+            settings.layout.dock_position_ratio,
+        ) {
+            state.hit_test.set_dock_state(
+                settings.layout.dock_edge,
+                settings.layout.dock_position_ratio,
+                metrics.anchor_local_x,
+                metrics.anchor_local_y,
+            );
+        }
+        state.hit_test.invalidate_geometry_cache();
+    }
+    state.events.emit_settings_updated(&settings);
+    Ok(settings)
+}
+
+#[tauri::command]
+pub fn reset_island_position(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, String> {
+    reset_island_position_inner(&app, &state)
 }
 
 // ============================================================================
@@ -797,13 +906,32 @@ pub fn config_update(
 
     if let Ok(win) = island_window(&app) {
         if layout_changed {
+            let (eff_edge, eff_ratio) = state
+                .hit_test
+                .effective_dock(settings.layout.dock_edge, settings.layout.dock_position_ratio);
             if let Err(err) = state.platform.configure_island_window(
                 &win,
                 settings.layout.display_index,
                 settings.layout.top_offset_px,
+                eff_edge,
+                eff_ratio,
             ) {
                 warn!(error = %err, "Failed to re-apply layout settings to island window");
             } else {
+                if let Ok(metrics) = state.platform.get_display_metrics(
+                    &win,
+                    settings.layout.display_index,
+                    settings.layout.top_offset_px,
+                    eff_edge,
+                    eff_ratio,
+                ) {
+                    state.hit_test.set_dock_state(
+                        eff_edge,
+                        eff_ratio,
+                        metrics.anchor_local_x,
+                        metrics.anchor_local_y,
+                    );
+                }
                 state.hit_test.invalidate_geometry_cache();
             }
         }

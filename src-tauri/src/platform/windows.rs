@@ -75,11 +75,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::models::{
-    now_millis, AvDeviceState, DisplayMetrics, ForegroundContext, MediaCommand, MediaControlAction,
-    MediaSnapshot, SystemMetrics,
+    now_millis, AvDeviceState, DisplayMetrics, DockEdge, ForegroundContext, MediaCommand,
+    MediaControlAction, MediaSnapshot, SystemMetrics,
 };
 use crate::platform::{
-    classify_app_category, ClipboardReadResult, PlatformAdapter, ISLAND_CANVAS_WIDTH,
+    classify_app_category, compute_canvas_placement, ClipboardReadResult, PlatformAdapter,
 };
 
 const ISLAND_SUBCLASS_ID: usize = 0x4953_4C44; // "ISLD"
@@ -258,8 +258,16 @@ impl PlatformAdapter for WindowsPlatformAdapter {
         window: &tauri::WebviewWindow,
         display_index: usize,
         top_offset_px: i32,
+        dock_edge: DockEdge,
+        dock_position_ratio: f64,
     ) -> Result<(), String> {
-        let metrics = self.get_display_metrics(window, display_index, top_offset_px)?;
+        let metrics = self.get_display_metrics(
+            window,
+            display_index,
+            top_offset_px,
+            dock_edge,
+            dock_position_ratio,
+        )?;
         let phys_x = (metrics.canvas_origin_x * metrics.scale_factor).round() as i32;
         let phys_y = (metrics.canvas_origin_y * metrics.scale_factor).round() as i32;
 
@@ -301,9 +309,36 @@ impl PlatformAdapter for WindowsPlatformAdapter {
             x = metrics.canvas_origin_x,
             y = metrics.canvas_origin_y,
             scale = metrics.scale_factor,
+            ?dock_edge,
             "Configured Windows island window"
         );
         Ok(())
+    }
+
+    fn move_island_window_logical(
+        &self,
+        window: &tauri::WebviewWindow,
+        logical_x: f64,
+        logical_y: f64,
+        scale_factor: f64,
+    ) -> Result<(), String> {
+        let scale = scale_factor.max(0.5);
+        let phys_x = (logical_x * scale).round() as i32;
+        let phys_y = (logical_y * scale).round() as i32;
+        Self::run_on_hwnd_thread(window, move |hwnd| {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    phys_x,
+                    phys_y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+            Ok(())
+        })
     }
 
     fn set_window_focusable(
@@ -384,6 +419,8 @@ impl PlatformAdapter for WindowsPlatformAdapter {
         window: &tauri::WebviewWindow,
         display_index: usize,
         _top_offset_px: i32,
+        dock_edge: DockEdge,
+        dock_position_ratio: f64,
     ) -> Result<DisplayMetrics, String> {
         let mon = Self::select_monitor(window, display_index)?;
 
@@ -408,10 +445,16 @@ impl PlatformAdapter for WindowsPlatformAdapter {
             }
         }
 
-        // Pin transparent canvas flush to top edge of the target monitor (y = mon_y)
-        // so the top drag hotzone starts at y=0 and frontend topOffsetPx controls visual offset.
-        let canvas_origin_x = mon.mon_x + ((mon.screen_width - ISLAND_CANVAS_WIDTH) / 2.0);
-        let canvas_origin_y = mon.mon_y;
+        let placement = compute_canvas_placement(
+            mon.mon_x,
+            mon.mon_y,
+            mon.screen_width,
+            mon.screen_height,
+            safe_area_top,
+            safe_area_bottom,
+            dock_edge,
+            dock_position_ratio,
+        );
 
         Ok(DisplayMetrics {
             display_id: mon.display_id,
@@ -423,8 +466,10 @@ impl PlatformAdapter for WindowsPlatformAdapter {
             safe_area_bottom,
             has_notch: false,
             notch_rect: None,
-            canvas_origin_x,
-            canvas_origin_y,
+            canvas_origin_x: placement.canvas_origin_x,
+            canvas_origin_y: placement.canvas_origin_y,
+            anchor_local_x: placement.anchor_local_x,
+            anchor_local_y: placement.anchor_local_y,
         })
     }
 

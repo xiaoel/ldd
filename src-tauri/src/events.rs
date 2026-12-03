@@ -9,14 +9,15 @@ use crate::models::{
     AgentTaskState, AppSettings, ApprovalExpiredPayload, ApprovalRequest, AvDeviceState,
     CalendarEvent, ClipboardItem, CompanionActivityEvent, CustomCompanionItem, DragWakePayload,
     ForegroundContext, FullscreenState, GuardMessage, GuardSummaryProgress, HudEvent,
-    IslandNotificationPayload, MediaSnapshot, MeetingRecorderState, MeetingSummaryProgress,
-    MeetingTranscriptUpdatedPayload, NativeDropPayload, OfflineModelStatus, QuickAskProgress,
-    QuickAskTogglePayload, SkillExecutionResult, SkillManifest, SystemMetrics,
+    IslandDragPreviewPayload, IslandNotificationPayload, MediaSnapshot, MeetingRecorderState,
+    MeetingSummaryProgress, MeetingTranscriptUpdatedPayload, NativeDropPayload, OfflineModelStatus,
+    QuickAskProgress, QuickAskTogglePayload, SkillExecutionResult, SkillManifest, SystemMetrics,
     TeleprompterAssistProgress, TeleprompterTogglePayload, UpdateDownloadProgress,
     WoodenFishTapResult,
 };
 
 pub const EVENT_DRAG_WAKE: &str = "island://drag-wake";
+pub const EVENT_ISLAND_DRAG_PREVIEW: &str = "island://drag-preview";
 pub const EVENT_NATIVE_DROP: &str = "island://native-drop";
 pub const EVENT_ISLAND_NOTIFY: &str = "island://notify";
 pub const EVENT_MEDIA_UPDATED: &str = "media://updated";
@@ -90,6 +91,10 @@ impl EventBus {
 
     pub fn emit_drag_wake(&self, payload: DragWakePayload) {
         self.emit_raw(EVENT_DRAG_WAKE, payload);
+    }
+
+    pub fn emit_island_drag_preview(&self, payload: IslandDragPreviewPayload) {
+        self.emit_raw(EVENT_ISLAND_DRAG_PREVIEW, payload);
     }
 
     pub fn emit_native_drop(&self, payload: NativeDropPayload) {
