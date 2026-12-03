@@ -377,6 +377,7 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
     useMeetingStore.getState().loadNotes(),
     useMeetingStore.getState().loadOfflineModelStatus(),
     useUpdaterStore.getState().loadStatus(),
+    useCompanionStore.getState().loadCustomCompanions(),
   ]);
 
   const unlisteners = await Promise.all([
@@ -430,6 +431,9 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
     }),
     listenEvent(EVENTS.COMPANION_ACTIVITY, (activity) => {
       useCompanionStore.getState().handleActivityEvent(activity);
+    }),
+    listenEvent(EVENTS.COMPANION_CUSTOM_UPDATED, (list) => {
+      useCompanionStore.getState().setCustomCompanions(list);
     }),
     listenEvent(EVENTS.SYSTEM_METRICS, (metrics) => {
       useSystemStore.getState().setMetrics(metrics);
@@ -531,6 +535,7 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
       hudTimer = null;
     }
     useTeleprompterStore.getState().cleanupTimers();
+    useCompanionStore.getState().stopSingMic();
     useCompanionStore.getState().cleanupTimers();
     useGuardStore.getState().cleanupTimers();
     useSystemStore.getState().cleanup();

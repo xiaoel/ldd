@@ -25,7 +25,7 @@ interface SettingsStoreState {
   applyExternalSettings: (settings: AppSettings) => void;
 }
 
-export const useSettingsStore = create<SettingsStoreState>((set) => ({
+export const useSettingsStore = create<SettingsStoreState>((set, get) => ({
   settings: DEFAULT_APP_SETTINGS,
   mcpInfo: null,
   loaded: false,
@@ -35,7 +35,8 @@ export const useSettingsStore = create<SettingsStoreState>((set) => ({
     try {
       const settings = await invokeCommand(COMMANDS.CONFIG_GET);
       set({ settings, loaded: true });
-    } catch {
+    } catch (err) {
+      console.warn('[settings-store] loadSettings failed:', err);
       set({ loaded: true });
     }
   },
@@ -54,7 +55,6 @@ export const useSettingsStore = create<SettingsStoreState>((set) => ({
     try {
       const updated = await invokeCommand(COMMANDS.CONFIG_UPDATE, { patch });
       set({ settings: updated, saving: false });
-      void broadcastSettingsUpdated(updated);
       return updated;
     } catch (err) {
       set({ saving: false });
@@ -66,13 +66,15 @@ export const useSettingsStore = create<SettingsStoreState>((set) => ({
     set({ saving: true });
     try {
       const saved = await invokeCommand(COMMANDS.CONFIG_SET_API_KEY, { apiKey });
-      set((state) => {
-        const nextSettings: AppSettings = {
+      set((state) => ({
+        settings: {
           ...state.settings,
           llm: { ...state.settings.llm, hasApiKey: saved },
-        };
-        void broadcastSettingsUpdated(nextSettings);
-        return { settings: nextSettings, saving: false };
+        },
+        saving: false,
+      }));
+      await broadcastSettingsUpdated(get().settings).catch((err) => {
+        console.warn('[settings-store] broadcastSettingsUpdated failed:', err);
       });
       return saved;
     } catch (err) {
@@ -85,16 +87,18 @@ export const useSettingsStore = create<SettingsStoreState>((set) => ({
     set({ saving: true });
     try {
       const saved = await invokeCommand(COMMANDS.STT_SET_API_KEY, { apiKey });
-      set((state) => {
-        const nextSettings: AppSettings = {
+      set((state) => ({
+        settings: {
           ...state.settings,
           stt: {
             ...(state.settings.stt ?? DEFAULT_STT_SETTINGS),
             hasCloudApiKey: saved,
           },
-        };
-        void broadcastSettingsUpdated(nextSettings);
-        return { settings: nextSettings, saving: false };
+        },
+        saving: false,
+      }));
+      await broadcastSettingsUpdated(get().settings).catch((err) => {
+        console.warn('[settings-store] broadcastSettingsUpdated failed:', err);
       });
       return saved;
     } catch (err) {

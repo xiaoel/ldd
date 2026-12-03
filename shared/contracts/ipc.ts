@@ -566,6 +566,25 @@ export interface LlmProviderSettings {
   hasApiKey: boolean;
 }
 
+export type BuiltinCompanionPreset = 'cat' | 'orb' | 'bot' | 'shiba' | 'panda' | 'none';
+
+export type CompanionPreset = BuiltinCompanionPreset | `custom:${string}`;
+
+export interface CustomCompanionItem {
+  id: string;
+  name: string;
+  idleImageDataUrl: string;
+  singOpenImageDataUrl?: string;
+  createdAt: number;
+}
+
+export interface SaveCustomCompanionPayload {
+  id?: string;
+  name: string;
+  idleImageDataUrl: string;
+  singOpenImageDataUrl?: string;
+}
+
 export interface IslandLayoutSettings {
   /** Target monitor index (0 = primary) */
   displayIndex: number;
@@ -578,7 +597,11 @@ export interface IslandLayoutSettings {
   /** Show subtle floating lyric line under compact capsule */
   showLyrics: boolean;
   /** Companion sprite preset */
-  companionPreset: 'cat' | 'orb' | 'bot' | 'none';
+  companionPreset: CompanionPreset;
+  /** Play a subtle chime when finishing a sing-along session */
+  singingPraiseSound?: boolean;
+  /** Require click to expand capsule instead of auto-expanding on hover (default: true) */
+  clickToExpand?: boolean;
 }
 
 export interface TeleprompterSettings {
@@ -738,6 +761,9 @@ export const COMMANDS = {
 
   // Cyber Companion (M07)
   COMPANION_RESET_HYDRATE: 'companion_reset_hydrate',
+  COMPANION_LIST_CUSTOM: 'companion_list_custom',
+  COMPANION_SAVE_CUSTOM: 'companion_save_custom',
+  COMPANION_DELETE_CUSTOM: 'companion_delete_custom',
 
   // System Telemetry & Context (M08 / M11)
   SYSTEM_GET_METRICS: 'system_get_metrics',
@@ -813,6 +839,7 @@ export const EVENTS = {
   TELEPROMPTER_TOGGLE_REQUESTED: 'teleprompter://toggle-requested',
   TELEPROMPTER_ASSIST_PROGRESS: 'teleprompter://assist-progress',
   COMPANION_ACTIVITY: 'companion://activity',
+  COMPANION_CUSTOM_UPDATED: 'companion://custom-updated',
   SYSTEM_METRICS: 'system://metrics',
   CLIPBOARD_UPDATED: 'clipboard://updated',
   QUICK_ASK_TOGGLE_REQUESTED: 'quick_ask://toggle-requested',
@@ -828,6 +855,7 @@ export const EVENTS = {
   MEETING_MODEL_DOWNLOAD_PROGRESS: 'meeting://model-download-progress',
   UPDATER_PROGRESS: 'updater://progress',
   WOODEN_FISH_TAPPED: 'worklife://wooden-fish-tapped',
+  SETTINGS_UPDATED: 'island://settings-updated',
 } as const;
 
 export type EventName = (typeof EVENTS)[keyof typeof EVENTS];
@@ -991,6 +1019,18 @@ export interface CommandContractMap {
   };
   [COMMANDS.COMPANION_RESET_HYDRATE]: {
     args: Record<string, never>;
+    result: void;
+  };
+  [COMMANDS.COMPANION_LIST_CUSTOM]: {
+    args: Record<string, never>;
+    result: CustomCompanionItem[];
+  };
+  [COMMANDS.COMPANION_SAVE_CUSTOM]: {
+    args: SaveCustomCompanionPayload;
+    result: CustomCompanionItem;
+  };
+  [COMMANDS.COMPANION_DELETE_CUSTOM]: {
+    args: { id: string };
     result: void;
   };
   [COMMANDS.SYSTEM_GET_METRICS]: {
@@ -1169,6 +1209,7 @@ export interface EventPayloadMap {
   [EVENTS.TELEPROMPTER_TOGGLE_REQUESTED]: TeleprompterTogglePayload;
   [EVENTS.TELEPROMPTER_ASSIST_PROGRESS]: TeleprompterAssistProgress;
   [EVENTS.COMPANION_ACTIVITY]: CompanionActivityEvent;
+  [EVENTS.COMPANION_CUSTOM_UPDATED]: CustomCompanionItem[];
   [EVENTS.SYSTEM_METRICS]: SystemMetrics;
   [EVENTS.CLIPBOARD_UPDATED]: ClipboardItem;
   [EVENTS.QUICK_ASK_TOGGLE_REQUESTED]: QuickAskTogglePayload;
@@ -1184,4 +1225,5 @@ export interface EventPayloadMap {
   [EVENTS.MEETING_MODEL_DOWNLOAD_PROGRESS]: OfflineModelStatus;
   [EVENTS.UPDATER_PROGRESS]: UpdateDownloadProgress;
   [EVENTS.WOODEN_FISH_TAPPED]: WoodenFishTapResult;
+  [EVENTS.SETTINGS_UPDATED]: AppSettings;
 }

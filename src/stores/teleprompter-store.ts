@@ -15,6 +15,7 @@ import {
 } from '@/lib/tauri-bridge';
 import { useSettingsStore } from './settings-store';
 import { useShelfStore } from './shelf-store';
+import { useCompanionStore } from './companion-store';
 
 const MEETING_PROMPT_DISMISS_MS = 6000;
 
@@ -252,13 +253,15 @@ export const useTeleprompterStore = create<TeleprompterStoreState>((set, get) =>
 
   handleMeetingAvChange: (av) => {
     const prev = get().avState;
-    const wasActive = prev.cameraActive || prev.micActive;
-    const nowActive = av.cameraActive || av.micActive;
+    const singMicEnabled = useCompanionStore.getState().singMicEnabled;
+    const singMicOnly = singMicEnabled && !av.cameraActive;
+    const wasActive = prev.cameraActive || (prev.micActive && !singMicEnabled);
+    const nowActive = av.cameraActive || (av.micActive && !singMicOnly);
 
     set({ avState: av });
 
     const autoPrompt = useSettingsStore.getState().settings.teleprompter.autoPromptOnMeeting;
-    if (!wasActive && nowActive && autoPrompt && !get().isOpen) {
+    if (!wasActive && nowActive && !singMicOnly && autoPrompt && !get().isOpen) {
       clearMeetingPromptTimer();
       set({
         meetingPromptVisible: true,
@@ -268,7 +271,7 @@ export const useTeleprompterStore = create<TeleprompterStoreState>((set, get) =>
         meetingPromptTimer = null;
         set({ meetingPromptVisible: false });
       }, MEETING_PROMPT_DISMISS_MS);
-    } else if (!nowActive && get().meetingPromptVisible) {
+    } else if ((!nowActive || singMicOnly) && get().meetingPromptVisible) {
       clearMeetingPromptTimer();
       set({ meetingPromptVisible: false });
     }

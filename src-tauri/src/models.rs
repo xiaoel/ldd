@@ -517,6 +517,28 @@ pub struct CompanionActivityEvent {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomCompanionItem {
+    pub id: String,
+    pub name: String,
+    pub idle_image_data_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sing_open_image_data_url: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveCustomCompanionPayload {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    pub idle_image_data_url: String,
+    #[serde(default)]
+    pub sing_open_image_data_url: Option<String>,
+}
+
 // ============================================================================
 // 6.2 System Telemetry HUD (M08), Clipboard (M09) & Global AI Quick Ask (M12)
 // ============================================================================
@@ -728,7 +750,7 @@ impl GuardMessage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct GuardSettings {
     pub enabled: bool,
     pub urgent_keywords: Vec<String>,
@@ -1117,7 +1139,7 @@ impl Default for UpdateDownloadProgress {
 // ============================================================================
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct LlmProviderSettings {
     pub base_url: String,
     pub default_model: String,
@@ -1137,8 +1159,12 @@ impl Default for LlmProviderSettings {
     }
 }
 
+fn default_layout_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct IslandLayoutSettings {
     pub display_index: usize,
     pub top_offset_px: i32,
@@ -1146,6 +1172,10 @@ pub struct IslandLayoutSettings {
     pub fullscreen_whitelist: Vec<String>,
     pub show_lyrics: bool,
     pub companion_preset: String,
+    #[serde(default)]
+    pub singing_praise_sound: bool,
+    #[serde(default = "default_layout_true")]
+    pub click_to_expand: bool,
 }
 
 impl Default for IslandLayoutSettings {
@@ -1161,12 +1191,14 @@ impl Default for IslandLayoutSettings {
             ],
             show_lyrics: true,
             companion_preset: "cat".to_string(),
+            singing_praise_sound: false,
+            click_to_expand: true,
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct TeleprompterSettings {
     pub exclude_from_capture: bool,
     pub auto_prompt_on_meeting: bool,
@@ -1364,7 +1396,7 @@ pub struct WoodenFishTapResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub launch_at_startup: bool,
     pub locale: String,
@@ -1423,6 +1455,8 @@ pub struct PartialIslandLayoutSettings {
     pub fullscreen_whitelist: Option<Vec<String>>,
     pub show_lyrics: Option<bool>,
     pub companion_preset: Option<String>,
+    pub singing_praise_sound: Option<bool>,
+    pub click_to_expand: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1510,6 +1544,12 @@ impl AppSettings {
             }
             if let Some(v) = layout.companion_preset {
                 self.layout.companion_preset = v;
+            }
+            if let Some(v) = layout.singing_praise_sound {
+                self.layout.singing_praise_sound = v;
+            }
+            if let Some(v) = layout.click_to_expand {
+                self.layout.click_to_expand = v;
             }
         }
         if let Some(tp) = patch.teleprompter {
@@ -1769,6 +1809,14 @@ mod tests {
         }"#;
         let settings: GuardSettings = serde_json::from_str(raw).unwrap();
         assert_eq!(settings.auto_summarize_count, 5);
+
+        let empty: GuardSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, GuardSettings::default());
+
+        let partial: GuardSettings = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(!partial.enabled);
+        assert_eq!(partial.urgent_keywords, GuardSettings::default().urgent_keywords);
+        assert_eq!(partial.auto_summarize_count, 5);
     }
 
     #[test]
@@ -1870,5 +1918,117 @@ mod tests {
         });
         assert!((settings.worklife.monthly_salary - 0.0).abs() < 1e-6);
         assert_eq!(settings.worklife.wooden_fish_shortcut, "Alt+Shift+K");
+    }
+
+    #[test]
+    fn legacy_settings_with_missing_layout_llm_teleprompter_fields_deserialize_to_defaults() {
+        let empty_llm: LlmProviderSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty_llm, LlmProviderSettings::default());
+        let partial_llm: LlmProviderSettings =
+            serde_json::from_str(r#"{"baseUrl":"https://custom.api/v1"}"#).unwrap();
+        assert_eq!(partial_llm.base_url, "https://custom.api/v1");
+        assert_eq!(
+            partial_llm.default_model,
+            LlmProviderSettings::default().default_model
+        );
+        assert_eq!(
+            partial_llm.vision_model,
+            LlmProviderSettings::default().vision_model
+        );
+        assert!(!partial_llm.has_api_key);
+
+        let empty_layout: IslandLayoutSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty_layout, IslandLayoutSettings::default());
+        let partial_layout: IslandLayoutSettings =
+            serde_json::from_str(r#"{"displayIndex":1,"topOffsetPx":12}"#).unwrap();
+        assert_eq!(partial_layout.display_index, 1);
+        assert_eq!(partial_layout.top_offset_px, 12);
+        assert!(partial_layout.show_lyrics);
+        assert_eq!(partial_layout.companion_preset, "cat");
+        assert_eq!(
+            partial_layout.fullscreen_whitelist,
+            IslandLayoutSettings::default().fullscreen_whitelist
+        );
+
+        let empty_tp: TeleprompterSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty_tp, TeleprompterSettings::default());
+        let partial_tp: TeleprompterSettings = serde_json::from_str(r#"{"fontSizePx":24}"#).unwrap();
+        assert_eq!(partial_tp.font_size_px, 24);
+        assert!(partial_tp.exclude_from_capture);
+        assert!(partial_tp.auto_prompt_on_meeting);
+        assert!((partial_tp.opacity - 0.92).abs() < 1e-6);
+        assert!((partial_tp.scroll_speed - 1.0).abs() < 1e-6);
+
+        let legacy_app_json = r#"{
+            "locale": "en-US",
+            "llm": { "defaultModel": "deepseek-chat" },
+            "layout": { "showLyrics": false },
+            "teleprompter": { "opacity": 0.75 }
+        }"#;
+        let parsed: AppSettings = serde_json::from_str(legacy_app_json).unwrap();
+        assert_eq!(parsed.locale, "en-US");
+        assert_eq!(parsed.llm.default_model, "deepseek-chat");
+        assert_eq!(parsed.llm.base_url, LlmProviderSettings::default().base_url);
+        assert!(!parsed.layout.show_lyrics);
+        assert_eq!(parsed.layout.companion_preset, "cat");
+        assert!((parsed.teleprompter.opacity - 0.75).abs() < 1e-6);
+        assert_eq!(parsed.teleprompter.font_size_px, 18);
+        assert_eq!(
+            parsed.teleprompter_shortcut,
+            default_teleprompter_shortcut()
+        );
+    }
+
+    #[test]
+    fn singing_praise_sound_defaults_false_and_applies_patch() {
+        let defaults = IslandLayoutSettings::default();
+        assert!(!defaults.singing_praise_sound);
+
+        let legacy: IslandLayoutSettings = serde_json::from_str(r#"{"companionPreset":"shiba"}"#).unwrap();
+        assert_eq!(legacy.companion_preset, "shiba");
+        assert!(!legacy.singing_praise_sound);
+
+        let mut settings = AppSettings::default();
+        assert!(!settings.layout.singing_praise_sound);
+
+        settings.apply_patch(PartialAppSettings {
+            layout: Some(PartialIslandLayoutSettings {
+                companion_preset: Some("custom:pet-1".to_string()),
+                singing_praise_sound: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert_eq!(settings.layout.companion_preset, "custom:pet-1");
+        assert!(settings.layout.singing_praise_sound);
+
+        let serialized = serde_json::to_value(&settings.layout).unwrap();
+        assert_eq!(serialized["singingPraiseSound"], true);
+        assert_eq!(serialized["companionPreset"], "custom:pet-1");
+    }
+
+    #[test]
+    fn click_to_expand_defaults_true_and_applies_patch() {
+        let defaults = IslandLayoutSettings::default();
+        assert!(defaults.click_to_expand);
+
+        let legacy: IslandLayoutSettings =
+            serde_json::from_str(r#"{"companionPreset":"cat","showLyrics":true}"#).unwrap();
+        assert!(legacy.click_to_expand);
+
+        let mut settings = AppSettings::default();
+        assert!(settings.layout.click_to_expand);
+
+        settings.apply_patch(PartialAppSettings {
+            layout: Some(PartialIslandLayoutSettings {
+                click_to_expand: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(!settings.layout.click_to_expand);
+
+        let serialized = serde_json::to_value(&settings.layout).unwrap();
+        assert_eq!(serialized["clickToExpand"], false);
     }
 }

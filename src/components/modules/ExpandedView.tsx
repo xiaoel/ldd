@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   CalendarClock,
   Camera,
+  ChevronUp,
   Clipboard,
   Cpu,
   Disc3,
@@ -328,6 +329,15 @@ export function ExpandedView() {
                 className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[#0E0F12]"
               />
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setExpanded(false)}
+            title="收起灵动岛"
+            className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-zinc-400 transition hover:bg-white/[0.08] hover:text-zinc-100"
+          >
+            <ChevronUp className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>

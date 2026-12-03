@@ -19,6 +19,7 @@ import {
   Flame,
   FlaskConical,
   Heart,
+  ImagePlus,
   Inbox,
   Keyboard,
   KeyRound,
@@ -27,6 +28,8 @@ import {
   Loader2,
   Lock,
   Mic,
+  Music,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -48,9 +51,9 @@ import {
   EVENTS,
   type AgentTaskState,
   type CalendarSettings,
+  type CustomCompanionItem,
   type ForegroundContext,
   type GuardSettings,
-  type IslandLayoutSettings,
   type MediaSnapshot,
   type MeetingAudioSource,
   type SttMode,
@@ -92,7 +95,7 @@ import {
   triggerDemoResetBroadcast,
   upsertMockAgentTask,
 } from '@/lib/tauri-bridge';
-import { CompanionSprite } from '@/components/island/CompanionSprite';
+import { BUILTIN_COMPANION_ITEMS, CompanionSprite } from '@/components/island/CompanionSprite';
 import { MarkdownContent } from '@/components/common/MarkdownContent';
 import { computeWorkLifeSnapshot, formatCurrency } from '@/lib/worklife';
 import { woodenFishAudio } from '@/lib/wooden-fish';
@@ -144,16 +147,45 @@ const LLM_PRESETS: LlmPreset[] = [
   },
 ];
 
-const COMPANION_PRESETS: Array<{
-  id: IslandLayoutSettings['companionPreset'];
-  label: string;
-  desc: string;
-}> = [
-  { id: 'cat', label: '赛博打工猫', desc: '戴耳机听歌 / 安全帽搬砖 / 端杯提醒喝水' },
-  { id: 'orb', label: '极简液态光球', desc: '苹果级精密轨道与流体光核呼吸' },
-  { id: 'bot', label: '像素机甲助手', desc: '暗钛面罩 + 动态 LED 矩阵表情' },
-  { id: 'none', label: '关闭搭子', desc: '保留纯极简呼吸微光点' },
-];
+const MAX_COMPANION_IMAGE_BYTES = Math.round(1.5 * 1024 * 1024);
+const ALLOWED_COMPANION_IMAGE_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+function readCompanionImageAsDataUrl(file: File): Promise<string> {
+  const mime = file.type.trim().toLowerCase();
+  const extValid = /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+  if (mime ? !ALLOWED_COMPANION_IMAGE_MIME.has(mime) : !extValid) {
+    return Promise.reject(
+      new Error('仅支持 PNG / JPG / JPEG / WebP / GIF 格式图片'),
+    );
+  }
+  if (file.size > MAX_COMPANION_IMAGE_BYTES) {
+    return Promise.reject(
+      new Error(
+        `单张图片不能超过 1.5MB（当前 ${(file.size / (1024 * 1024)).toFixed(2)}MB）`,
+      ),
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      if (!result.startsWith('data:image/')) {
+        reject(new Error('图片数据读取异常，请重新选择'));
+        return;
+      }
+      resolve(result);
+    };
+    reader.onerror = () => {
+      reject(new Error('读取本地图片失败，请重试'));
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 const DEFAULT_CALENDAR_SETTINGS: CalendarSettings = {
   enabled: false,
@@ -243,6 +275,18 @@ export function SettingsApp() {
   const continuousActiveMins = useCompanionStore((s) => s.continuousActiveMins);
   const hydrateSuggested = useCompanionStore((s) => s.hydrateSuggested);
   const acknowledgeHydrate = useCompanionStore((s) => s.acknowledgeHydrate);
+  const customCompanions = useCompanionStore((s) => s.customCompanions);
+
+  const [companionFormOpen, setCompanionFormOpen] = useState(false);
+  const [companionEditingId, setCompanionEditingId] = useState<string | null>(null);
+  const [companionDraftName, setCompanionDraftName] = useState('');
+  const [companionDraftIdleDataUrl, setCompanionDraftIdleDataUrl] = useState('');
+  const [companionDraftSingOpenDataUrl, setCompanionDraftSingOpenDataUrl] = useState('');
+  const [companionSaving, setCompanionSaving] = useState(false);
+  const [companionDeletingId, setCompanionDeletingId] = useState<string | null>(null);
+  const [companionPreviewSinging, setCompanionPreviewSinging] = useState(false);
+  const [companionPreviewMouthOpen, setCompanionPreviewMouthOpen] = useState(false);
+  const [companionPreviewEnergy, setCompanionPreviewEnergy] = useState(0);
 
   const [section, setSection] = useState<SettingsSection>('general');
   const [studioSubTab, setStudioSubTab] = useState<'skills' | 'report'>('skills');
@@ -326,6 +370,7 @@ export function SettingsApp() {
     void loadMcpInfo();
     void loadTpScript();
     void useSkillStore.getState().loadSkills();
+    void useCompanionStore.getState().loadCustomCompanions();
     void useGuardStore.getState().loadMessages();
     void useCalendarStore.getState().loadNext();
     void loadOfflineModelStatus();
@@ -341,6 +386,9 @@ export function SettingsApp() {
     void Promise.all([
       listenEvent(EVENTS.COMPANION_ACTIVITY, (activity) => {
         useCompanionStore.getState().handleActivityEvent(activity);
+      }),
+      listenEvent(EVENTS.COMPANION_CUSTOM_UPDATED, (list) => {
+        useCompanionStore.getState().setCustomCompanions(list);
       }),
       listenEvent(EVENTS.SKILLS_UPDATED, (skills) => {
         useSkillStore.getState().setSkills(skills);
@@ -452,6 +500,26 @@ export function SettingsApp() {
     setSalaryInput(String(worklifeSettings.monthlySalary));
     setWoodenFishShortcutInput(worklifeSettings.woodenFishShortcut || 'Alt+Shift+M');
   }, [worklifeSettings.monthlySalary, worklifeSettings.woodenFishShortcut]);
+
+  useEffect(() => {
+    if (!companionFormOpen || !companionPreviewSinging || !companionDraftIdleDataUrl) {
+      setCompanionPreviewMouthOpen(false);
+      setCompanionPreviewEnergy(0);
+      return;
+    }
+    let tick = 0;
+    setCompanionPreviewMouthOpen(true);
+    setCompanionPreviewEnergy(0.76);
+    const timer = window.setInterval(() => {
+      tick += 1;
+      const open = tick % 2 === 0;
+      setCompanionPreviewMouthOpen(open);
+      setCompanionPreviewEnergy(open ? 0.84 : 0.42);
+    }, 260);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [companionFormOpen, companionPreviewSinging, companionDraftIdleDataUrl]);
 
   const showToast = (msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -617,6 +685,116 @@ export function SettingsApp() {
       showToast(`保存提词稿失败：${msg}`, true);
     } finally {
       setSavingScript(false);
+    }
+  };
+
+  const resetCompanionForm = () => {
+    setCompanionFormOpen(false);
+    setCompanionEditingId(null);
+    setCompanionDraftName('');
+    setCompanionDraftIdleDataUrl('');
+    setCompanionDraftSingOpenDataUrl('');
+    setCompanionPreviewSinging(false);
+    setCompanionPreviewMouthOpen(false);
+    setCompanionPreviewEnergy(0);
+  };
+
+  const openCreateCompanionForm = () => {
+    setCompanionEditingId(null);
+    setCompanionDraftName('');
+    setCompanionDraftIdleDataUrl('');
+    setCompanionDraftSingOpenDataUrl('');
+    setCompanionPreviewSinging(false);
+    setCompanionPreviewMouthOpen(false);
+    setCompanionPreviewEnergy(0);
+    setCompanionFormOpen(true);
+  };
+
+  const openEditCompanionForm = (item: CustomCompanionItem) => {
+    setCompanionEditingId(item.id);
+    setCompanionDraftName(item.name);
+    setCompanionDraftIdleDataUrl(item.idleImageDataUrl);
+    setCompanionDraftSingOpenDataUrl(item.singOpenImageDataUrl ?? '');
+    setCompanionPreviewSinging(false);
+    setCompanionPreviewMouthOpen(false);
+    setCompanionPreviewEnergy(0);
+    setCompanionFormOpen(true);
+  };
+
+  const handleCompanionImageUpload = async (
+    slot: 'idle' | 'singOpen',
+    file?: File | null,
+  ) => {
+    if (!file) return;
+    try {
+      const dataUrl = await readCompanionImageAsDataUrl(file);
+      if (slot === 'idle') {
+        setCompanionDraftIdleDataUrl(dataUrl);
+      } else {
+        setCompanionDraftSingOpenDataUrl(dataUrl);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '图片校验失败');
+      showToast(msg, true);
+    }
+  };
+
+  const handleSaveCustomCompanion = async () => {
+    const trimmedName = companionDraftName.trim();
+    if (!trimmedName) {
+      showToast('请输入自定义萌宠名称', true);
+      return;
+    }
+    if (trimmedName.length > 32) {
+      showToast('萌宠名称不能超过 32 个字', true);
+      return;
+    }
+    if (!companionDraftIdleDataUrl) {
+      showToast('请先上传「待机 / 闭嘴图」', true);
+      return;
+    }
+
+    setCompanionSaving(true);
+    try {
+      const saved = await useCompanionStore.getState().saveCustomCompanion({
+        ...(companionEditingId ? { id: companionEditingId } : {}),
+        name: trimmedName,
+        idleImageDataUrl: companionDraftIdleDataUrl,
+        ...(companionDraftSingOpenDataUrl
+          ? { singOpenImageDataUrl: companionDraftSingOpenDataUrl }
+          : {}),
+      });
+      await updateSettings({ layout: { companionPreset: `custom:${saved.id}` } });
+      showToast(
+        companionEditingId
+          ? `已更新并启用「${saved.name}」`
+          : `已导入并切换搭子为「${saved.name}」`,
+      );
+      resetCompanionForm();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '保存失败');
+      showToast(`保存自定义萌宠失败：${msg}`, true);
+    } finally {
+      setCompanionSaving(false);
+    }
+  };
+
+  const handleDeleteCustomCompanion = async (item: CustomCompanionItem) => {
+    setCompanionDeletingId(item.id);
+    try {
+      await useCompanionStore.getState().deleteCustomCompanion(item.id);
+      if (companionEditingId === item.id) {
+        resetCompanionForm();
+      }
+      if (settings.layout.companionPreset === `custom:${item.id}`) {
+        await updateSettings({ layout: { companionPreset: 'cat' } }).catch(() => {});
+      }
+      showToast(`已删除自定义萌宠「${item.name}」`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '删除失败');
+      showToast(`删除自定义萌宠失败：${msg}`, true);
+    } finally {
+      setCompanionDeletingId((cur) => (cur === item.id ? null : cur));
     }
   };
 
@@ -1318,6 +1496,7 @@ export function SettingsApp() {
                 preset={settings.layout.companionPreset === 'none' ? 'orb' : settings.layout.companionPreset}
                 mood="idle"
                 size="sm"
+                customCompanions={customCompanions}
               />
             </div>
             <div>
@@ -1325,7 +1504,7 @@ export function SettingsApp() {
                 IslandAI
               </h1>
               <p className="font-mono-num text-[10px] text-zinc-500">
-                v{updaterInfo?.currentVersion ?? '1.0.6'} · {isTauriRuntime() ? 'Native' : 'Preview'}
+                v{updaterInfo?.currentVersion ?? '1.1.0'} · {isTauriRuntime() ? 'Native' : 'Preview'}
               </p>
             </div>
           </div>
@@ -1440,7 +1619,38 @@ export function SettingsApp() {
                 </div>
                 <ToggleSwitch
                   checked={settings.layout.showLyrics}
-                  onChange={(v) => void updateSettings({ layout: { showLyrics: v } })}
+                  onChange={(v) => {
+                    void (async () => {
+                      try {
+                        await updateSettings({ layout: { showLyrics: v } });
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : String(err || '保存失败');
+                        showToast(`更新贴底歌词显示失败：${msg}`, true);
+                      }
+                    })();
+                  }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div>
+                  <div className="text-[13px] font-medium text-zinc-100">点击展开灵动岛</div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    开启后需点击顶部胶囊才展开面板，鼠标经过不再自动弹出；关闭可恢复悬停展开
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={settings.layout.clickToExpand !== false}
+                  onChange={(v) => {
+                    void (async () => {
+                      try {
+                        await updateSettings({ layout: { clickToExpand: v } });
+                      } catch (err) {
+                        const msg = err instanceof Error ? err.message : String(err || '保存失败');
+                        showToast(`更新展开方式失败：${msg}`, true);
+                      }
+                    })();
+                  }}
                 />
               </div>
 
@@ -1577,7 +1787,7 @@ export function SettingsApp() {
                         软件更新（GitHub 一键更新）
                       </span>
                       <span className="font-mono-num shrink-0 whitespace-nowrap rounded-full bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-zinc-300 ring-1 ring-white/[0.08]">
-                        当前 v{updaterInfo?.currentVersion ?? '1.0.6'}
+                        当前 v{updaterInfo?.currentVersion ?? '1.1.0'}
                       </span>
                     </div>
                     <p className="mt-0.5 text-[11.5px] text-zinc-400">
@@ -1603,7 +1813,7 @@ export function SettingsApp() {
                   updaterProgress.status === 'up_to_date') && (
                   <div className="flex items-center gap-2 rounded-xl bg-emerald-500/[0.08] px-3.5 py-2.5 text-[12px] font-medium text-emerald-300 ring-1 ring-emerald-400/25">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>当前已是最新版本（v{updaterInfo?.currentVersion ?? '1.0.6'}）</span>
+                    <span>当前已是最新版本（v{updaterInfo?.currentVersion ?? '1.1.0'}）</span>
                   </div>
                 )}
 
@@ -1773,15 +1983,22 @@ export function SettingsApp() {
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
-                {COMPANION_PRESETS.map((item) => {
+                {BUILTIN_COMPANION_ITEMS.map((item) => {
                   const active = settings.layout.companionPreset === item.id;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => {
-                        void updateSettings({ layout: { companionPreset: item.id } });
-                        showToast(`已切换搭子为「${item.label}」`);
+                        void updateSettings({ layout: { companionPreset: item.id } })
+                          .then(() => {
+                            showToast(`已切换搭子为「${item.label}」`);
+                          })
+                          .catch((err) => {
+                            const msg =
+                              err instanceof Error ? err.message : String(err || '保存失败');
+                            showToast(`切换搭子失败：${msg}`, true);
+                          });
                       }}
                       className={`flex cursor-pointer items-center gap-3 rounded-2xl p-3.5 text-left transition ${
                         active
@@ -1797,6 +2014,7 @@ export function SettingsApp() {
                             preset={item.id}
                             mood={active ? 'happy' : 'idle'}
                             size="lg"
+                            customCompanions={customCompanions}
                           />
                         )}
                       </div>
@@ -1814,6 +2032,408 @@ export function SettingsApp() {
                     </button>
                   );
                 })}
+              </div>
+
+              {/* Custom Companions Gallery & Importer */}
+              <div className="space-y-3 border-t border-white/[0.06] pt-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-[12.5px] font-semibold text-zinc-100">
+                      我的自定义萌宠
+                    </h4>
+                    <span className="font-mono-num rounded-full bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-zinc-400 ring-1 ring-white/[0.08]">
+                      {customCompanions.length}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (companionFormOpen && !companionEditingId) {
+                        resetCompanionForm();
+                      } else {
+                        openCreateCompanionForm();
+                      }
+                    }}
+                    className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl bg-white/[0.08] px-3 py-1.5 text-[11.5px] font-medium text-zinc-100 ring-1 ring-white/12 transition hover:bg-white/[0.14]"
+                  >
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
+                    <span>{companionFormOpen && !companionEditingId ? '收起导入' : '导入萌宠'}</span>
+                  </button>
+                </div>
+
+                {customCompanions.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {customCompanions.map((item) => {
+                      const presetKey = `custom:${item.id}` as const;
+                      const active = settings.layout.companionPreset === presetKey;
+                      const hasDualMouth = Boolean(item.singOpenImageDataUrl);
+                      const deleting = companionDeletingId === item.id;
+                      return (
+                        <div
+                          key={item.id}
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => {
+                            void updateSettings({ layout: { companionPreset: presetKey } })
+                              .then(() => {
+                                showToast(`已切换搭子为「${item.name}」`);
+                              })
+                              .catch((err) => {
+                                const msg =
+                                  err instanceof Error ? err.message : String(err || '保存失败');
+                                showToast(`切换自定义萌宠失败：${msg}`, true);
+                              });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              void updateSettings({ layout: { companionPreset: presetKey } })
+                                .then(() => {
+                                  showToast(`已切换搭子为「${item.name}」`);
+                                })
+                                .catch((err) => {
+                                  const msg =
+                                    err instanceof Error ? err.message : String(err || '保存失败');
+                                  showToast(`切换自定义萌宠失败：${msg}`, true);
+                                });
+                            }
+                          }}
+                          className={`group flex cursor-pointer items-center gap-3 rounded-2xl p-3 text-left transition ${
+                            active
+                              ? 'bg-white/[0.1] ring-1 ring-white/30'
+                              : 'bg-black/35 ring-1 ring-white/[0.07] hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-zinc-950 ring-1 ring-white/10">
+                            <CompanionSprite
+                              preset={presetKey}
+                              mood={active ? 'happy' : 'idle'}
+                              size="lg"
+                              customCompanions={customCompanions}
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="truncate text-[12.5px] font-semibold text-zinc-100">
+                                {item.name}
+                              </span>
+                              {active && (
+                                <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                              )}
+                            </div>
+                            <div className="mt-1 flex items-center justify-between gap-2">
+                              <span
+                                className={`inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium ring-1 ${
+                                  hasDualMouth
+                                    ? 'bg-emerald-500/15 text-emerald-300 ring-emerald-400/25'
+                                    : 'bg-white/[0.05] text-zinc-400 ring-white/[0.08]'
+                                }`}
+                              >
+                                {hasDualMouth ? '双图口型' : '单图律动'}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  title="编辑自定义萌宠"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditCompanionForm(item);
+                                  }}
+                                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg bg-white/[0.06] text-zinc-300 ring-1 ring-white/[0.08] transition hover:bg-white/[0.14] hover:text-zinc-50"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="删除自定义萌宠"
+                                  disabled={deleting}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleDeleteCustomCompanion(item);
+                                  }}
+                                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg bg-white/[0.06] text-zinc-400 ring-1 ring-white/[0.08] transition hover:bg-red-500/20 hover:text-red-300 hover:ring-red-400/30 disabled:opacity-40"
+                                >
+                                  {deleting ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="h-3 w-3" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  !companionFormOpen && (
+                    <div className="rounded-xl bg-black/25 px-3.5 py-3 text-[11.5px] text-zinc-400 ring-1 ring-white/[0.06]">
+                      暂未导入自定义萌宠。点击右上角「导入萌宠」，上传爱宠或二次元头像，即可跟随音乐节奏与麦克风张嘴合唱。
+                    </div>
+                  )
+                )}
+
+                {companionFormOpen && (
+                  <div className="space-y-4 rounded-2xl bg-black/45 p-4 ring-1 ring-white/[0.11]">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-[12.5px] font-semibold text-zinc-100">
+                          {companionEditingId ? '编辑自定义萌宠' : '导入新自定义萌宠'}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-zinc-400">
+                          支持 PNG / JPG / JPEG / WebP / GIF，单张图片不超过 1.5MB
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={resetCompanionForm}
+                        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-white/[0.06] text-zinc-400 hover:bg-white/[0.12] hover:text-zinc-100"
+                        title="关闭表单"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Name Input */}
+                    <div>
+                      <div className="mb-1.5 flex items-center justify-between text-[11.5px]">
+                        <label className="font-medium text-zinc-300" htmlFor="custom-pet-name">
+                          萌宠名称（最多 32 字）
+                        </label>
+                        <span className="font-mono-num text-[10.5px] text-zinc-500">
+                          {companionDraftName.length}/32
+                        </span>
+                      </div>
+                      <input
+                        id="custom-pet-name"
+                        type="text"
+                        maxLength={32}
+                        value={companionDraftName}
+                        onChange={(e) => setCompanionDraftName(e.target.value)}
+                        placeholder="例如：糯米小柴 / 吉他橘猫"
+                        className="w-full rounded-xl bg-black/50 px-3 py-2 text-[12.5px] text-zinc-100 placeholder-zinc-500 ring-1 ring-white/10 outline-none focus:ring-white/30"
+                      />
+                    </div>
+
+                    {/* Dual Image Uploaders */}
+                    <div className="grid grid-cols-2 gap-3">
+                      {/* Idle / Closed mouth image (Required) */}
+                      <div className="rounded-xl bg-white/[0.03] p-3 ring-1 ring-white/[0.07]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px] font-medium text-zinc-200">
+                            待机 / 闭嘴图
+                          </span>
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 ring-1 ring-amber-400/25">
+                            必选
+                          </span>
+                        </div>
+                        <div className="mt-2.5 flex items-center gap-2.5">
+                          <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-zinc-950 ring-1 ring-white/12">
+                            {companionDraftIdleDataUrl ? (
+                              <img
+                                src={companionDraftIdleDataUrl}
+                                alt="待机闭嘴图预览"
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <ImagePlus className="h-4 w-4 text-zinc-500" />
+                            )}
+                          </div>
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.08] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 ring-1 ring-white/10 transition hover:bg-white/[0.15]">
+                            <Upload className="h-3 w-3 shrink-0" />
+                            <span>{companionDraftIdleDataUrl ? '更换图片' : '选择图片'}</span>
+                            <input
+                              type="file"
+                              accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                void handleCompanionImageUpload('idle', file);
+                              }}
+                            />
+                          </label>
+                        </div>
+                      </div>
+
+                      {/* Open mouth singing image (Optional) */}
+                      <div className="rounded-xl bg-white/[0.03] p-3 ring-1 ring-white/[0.07]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px] font-medium text-zinc-200">
+                            张嘴唱歌图
+                          </span>
+                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-400 ring-1 ring-white/[0.08]">
+                            可选
+                          </span>
+                        </div>
+                        <div className="mt-2.5 flex items-center gap-2.5">
+                          <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-zinc-950 ring-1 ring-white/12">
+                            {companionDraftSingOpenDataUrl ? (
+                              <img
+                                src={companionDraftSingOpenDataUrl}
+                                alt="张嘴唱歌图预览"
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <Music className="h-4 w-4 text-zinc-500" />
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/[0.08] px-2.5 py-1.5 text-[11px] font-medium text-zinc-200 ring-1 ring-white/10 transition hover:bg-white/[0.15]">
+                              <Upload className="h-3 w-3 shrink-0" />
+                              <span>{companionDraftSingOpenDataUrl ? '更换图片' : '选择图片'}</span>
+                              <input
+                                type="file"
+                                accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  void handleCompanionImageUpload('singOpen', file);
+                                }}
+                              />
+                            </label>
+                            {companionDraftSingOpenDataUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setCompanionDraftSingOpenDataUrl('')}
+                                className="cursor-pointer rounded-lg bg-white/[0.05] px-2 py-1.5 text-[10.5px] text-zinc-400 ring-1 ring-white/[0.08] hover:bg-white/[0.12] hover:text-zinc-200"
+                              >
+                                清除
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Instant Sing-Along Preview */}
+                    <div className="flex items-center justify-between gap-4 rounded-xl bg-zinc-950/75 px-4 py-3 ring-1 ring-white/[0.08]">
+                      <div className="flex items-center gap-3.5">
+                        <div className="flex h-[78px] w-[78px] shrink-0 items-center justify-center rounded-2xl bg-black/60 ring-1 ring-white/10">
+                          {companionDraftIdleDataUrl ? (
+                            <CompanionSprite
+                              preset={`custom:${companionEditingId ?? '__draft_preview__'}`}
+                              mood={companionPreviewSinging ? 'singing' : 'idle'}
+                              mouthOpen={
+                                companionPreviewSinging ? companionPreviewMouthOpen : false
+                              }
+                              singEnergy={companionPreviewSinging ? companionPreviewEnergy : 0}
+                              size="xl"
+                              customCompanions={[
+                                {
+                                  id: companionEditingId ?? '__draft_preview__',
+                                  name: companionDraftName.trim() || '试唱预览',
+                                  idleImageDataUrl: companionDraftIdleDataUrl,
+                                  ...(companionDraftSingOpenDataUrl
+                                    ? { singOpenImageDataUrl: companionDraftSingOpenDataUrl }
+                                    : {}),
+                                  createdAt: 0,
+                                },
+                              ]}
+                            />
+                          ) : (
+                            <span className="text-[10.5px] text-zinc-500">待上传</span>
+                          )}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[12px] font-medium text-zinc-100">
+                              即时试唱预览区
+                            </span>
+                            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-zinc-300 ring-1 ring-white/[0.08]">
+                              {companionDraftSingOpenDataUrl ? '双图口型切换' : '单图律动形变'}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-zinc-400">
+                            {companionDraftIdleDataUrl
+                              ? companionPreviewSinging
+                                ? companionPreviewMouthOpen
+                                  ? '正在模拟高潮张嘴吟唱（含音符粒子）…'
+                                  : '正在模拟换气闭嘴节拍…'
+                                : '点击右侧「试唱动效」预览真实唱歌摇摆与对口型效果'
+                              : '先上传「待机 / 闭嘴图」即可实时预览唱歌动效'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!companionDraftIdleDataUrl}
+                        onClick={() => setCompanionPreviewSinging((prev) => !prev)}
+                        className={`flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-[11.5px] font-medium ring-1 transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                          companionPreviewSinging
+                            ? 'bg-emerald-500/20 text-emerald-200 ring-emerald-400/35 hover:bg-emerald-500/30'
+                            : 'bg-white/[0.08] text-zinc-100 ring-white/12 hover:bg-white/[0.15]'
+                        }`}
+                      >
+                        {companionPreviewSinging ? (
+                          <>
+                            <Square className="h-3 w-3 shrink-0" />
+                            <span>停止试唱</span>
+                          </>
+                        ) : (
+                          <>
+                            <Play className="h-3 w-3 shrink-0" />
+                            <span>试唱动效</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={resetCompanionForm}
+                        className="cursor-pointer rounded-xl bg-white/[0.06] px-3.5 py-1.5 text-[11.5px] font-medium text-zinc-300 ring-1 ring-white/[0.08] hover:bg-white/[0.12]"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={companionSaving}
+                        onClick={() => void handleSaveCustomCompanion()}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-zinc-100 px-4 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white disabled:opacity-50"
+                      >
+                        {companionSaving ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>保存中…</span>
+                          </>
+                        ) : (
+                          <span>{companionEditingId ? '保存修改' : '保存并启用'}</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Sing-Along Praise Sound Toggle */}
+              <div className="flex items-center justify-between gap-4 border-t border-white/[0.06] pt-4">
+                <div>
+                  <div className="text-[13px] font-medium text-zinc-100">
+                    唱完 / 连唱轻喝彩音效
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] text-zinc-400">
+                    默认静音，开启后切歌/停歌时播放轻柔喝彩小铃音，不抢伴奏
+                  </div>
+                </div>
+                <ToggleSwitch
+                  checked={Boolean(settings.layout.singingPraiseSound)}
+                  onChange={(v) => {
+                    void (async () => {
+                      try {
+                        await updateSettings({ layout: { singingPraiseSound: v } });
+                        showToast(v ? '已开启唱完轻喝彩音效' : '已静音唱完喝彩音效');
+                      } catch (err) {
+                        const msg =
+                          err instanceof Error ? err.message : String(err || '保存失败');
+                        showToast(`更新喝彩音效开关失败：${msg}`, true);
+                      }
+                    })();
+                  }}
+                />
               </div>
             </div>
 

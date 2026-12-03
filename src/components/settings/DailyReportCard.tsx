@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { COMMANDS, type DailyStatsSummary } from '@contracts/ipc';
 import { invokeCommand } from '@/lib/tauri-bridge';
+import { resolveCompanionDisplayName } from '@/components/island/CompanionSprite';
 import { useCompanionStore } from '@/stores/companion-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { copyToClipboard } from '@/lib/format';
@@ -18,13 +19,6 @@ import { copyToClipboard } from '@/lib/format';
 interface DailyReportCardProps {
   onToast: (msg: string, isError?: boolean) => void;
 }
-
-const COMPANION_LABEL: Record<string, string> = {
-  cat: '赛博打工猫',
-  orb: '极简液态光球',
-  bot: '像素机甲助手',
-  none: '极简静默模式',
-};
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -216,6 +210,7 @@ function renderReportCanvas(params: {
 
 export function DailyReportCard({ onToast }: DailyReportCardProps) {
   const continuousActiveMins = useCompanionStore((s) => s.continuousActiveMins);
+  const customCompanions = useCompanionStore((s) => s.customCompanions);
   const companionPreset = useSettingsStore((s) => s.settings.layout.companionPreset);
 
   const [stats, setStats] = useState<DailyStatsSummary>({
@@ -248,7 +243,7 @@ export function DailyReportCard({ onToast }: DailyReportCardProps) {
 
   const dateStr = new Date().toISOString().slice(0, 10);
   const focusMins = Math.max(continuousActiveMins, 25);
-  const companionName = COMPANION_LABEL[companionPreset] ?? '赛博打工猫';
+  const companionName = resolveCompanionDisplayName(companionPreset, customCompanions);
 
   const handleDownloadPng = () => {
     try {

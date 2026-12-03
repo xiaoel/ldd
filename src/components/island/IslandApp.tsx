@@ -100,6 +100,13 @@ export function IslandApp() {
   const pettingActive = useCompanionStore((s) => s.pettingActive);
   const pettingBubble = useCompanionStore((s) => s.pettingBubble);
   const petCompanion = useCompanionStore((s) => s.petCompanion);
+  const customCompanions = useCompanionStore((s) => s.customCompanions);
+  const singAutoEnabled = useCompanionStore((s) => s.singAutoEnabled);
+  const singAutoActive = useCompanionStore((s) => s.singAutoActive);
+  const singMicEnabled = useCompanionStore((s) => s.singMicEnabled);
+  const singMouthOpen = useCompanionStore((s) => s.singMouthOpen);
+  const singEnergy = useCompanionStore((s) => s.singEnergy);
+  const syncPlaybackSingFrame = useCompanionStore((s) => s.syncPlaybackSingFrame);
 
   const activeTab = useIslandStore((s) => s.activeTab);
   const isHovered = useIslandStore((s) => s.isHovered);
@@ -146,6 +153,49 @@ export function IslandApp() {
       setMirrorOpen(false);
     }
   }, [mode, mirrorOpen, setMirrorOpen]);
+
+  // Sing-along playback & lyric cadence driver (runs 110ms loop only when playing or mic active)
+  const mediaPlaying = Boolean(media?.isPlaying);
+  const mediaLyricLine = media?.lyricLine;
+  const mediaTitle = media?.title;
+  const mediaArtist = media?.artist;
+  const singingPraiseSound = settings.layout.singingPraiseSound;
+
+  useEffect(() => {
+    const syncNow = () => {
+      const latestMedia = useMediaStore.getState().media;
+      const latestPraise =
+        useSettingsStore.getState().settings.layout.singingPraiseSound;
+      syncPlaybackSingFrame({
+        isPlaying: Boolean(latestMedia?.isPlaying),
+        lyricLine: latestMedia?.lyricLine,
+        title: latestMedia?.title,
+        artist: latestMedia?.artist,
+        positionSec: latestMedia?.positionSec,
+        singingPraiseSound: latestPraise,
+      });
+    };
+
+    syncNow();
+
+    if (!mediaPlaying && !singMicEnabled) {
+      return;
+    }
+
+    const timer = window.setInterval(syncNow, 110);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [
+    mediaPlaying,
+    mediaLyricLine,
+    mediaTitle,
+    mediaArtist,
+    singMicEnabled,
+    singAutoEnabled,
+    singingPraiseSound,
+    syncPlaybackSingFrame,
+  ]);
 
   /**
    * Unified OS focusability control (Zero-Focus-Steal Guarantee):
@@ -216,16 +266,18 @@ export function IslandApp() {
     !showResultCard;
 
   const worklife = settings.worklife ?? DEFAULT_WORKLIFE_SETTINGS;
+  const effectiveMicActive = avState.micActive && !singMicEnabled;
   const isWorklifePrivacyHidden = Boolean(
     worklife.hideInMeetingOrShare &&
       (avState.cameraActive ||
-        avState.micActive ||
+        effectiveMicActive ||
         isTeleprompterOpen ||
         captureProtected === true ||
         meetingRecorder.isRecording),
   );
   const showWorklifeCompact = worklife.enabled && !isWorklifePrivacyHidden;
 
+  const isSinging = singAutoActive || singMicEnabled;
   const companionMood = deriveCompanionMood({
     hasPendingApproval: approvalQueue.length > 0,
     hasErrorAgent,
@@ -233,6 +285,7 @@ export function IslandApp() {
     hasActiveAgent: primaryAgent !== null,
     hydrateSuggested,
     pettingActive,
+    isSinging,
     activityLevel: pomoRunning && activityLevel === 'idle' ? 'flow' : activityLevel,
     isMediaPlaying: Boolean(media?.isPlaying),
   });
@@ -281,7 +334,9 @@ export function IslandApp() {
             : activeTab === 'memo'
               ? 292
               : activeTab === 'media'
-                ? 308
+                ? media
+                  ? 404
+                  : 348
                 : 284,
         borderRadius: 26,
       };
@@ -376,10 +431,12 @@ export function IslandApp() {
     }
   };
 
+  const clickToExpand = settings.layout.clickToExpand !== false;
+
   const handleInteractiveEnter = () => {
     clearTimers();
     setHovered(true);
-    if (mode === 'compact' || mode === 'split') {
+    if (!clickToExpand && (mode === 'compact' || mode === 'split')) {
       expandTimerRef.current = window.setTimeout(() => {
         expandTimerRef.current = null;
         const st = useIslandStore.getState();
@@ -457,15 +514,15 @@ export function IslandApp() {
     !showWoodenFishBubble;
 
   const showFloatingLyrics =
-    (mode === 'compact' || mode === 'split') &&
     settings.layout.showLyrics &&
+    (mode === 'compact' || mode === 'split') &&
     !showResultCard &&
     !showMeetingPrompt &&
     !showPettingBubble &&
     !showWoodenFishBubble &&
     !notification &&
     !hud &&
-    Boolean(media?.lyricLine);
+    Boolean(media?.lyricLine?.trim());
 
   const shellClass =
     modalKind === 'approval'
@@ -611,6 +668,9 @@ export function IslandApp() {
                   companionMood={companionMood}
                   hydrateSuggested={hydrateSuggested}
                   onPetCompanion={() => void petCompanion(companionMood)}
+                  singMouthOpen={singMouthOpen}
+                  singEnergy={singEnergy}
+                  customCompanions={customCompanions}
                   worklife={worklife}
                   worklifePrivacyHidden={isWorklifePrivacyHidden}
                 />
@@ -744,9 +804,13 @@ export function IslandApp() {
       </AnimatePresence>
 
       {/* Subtle floating single-line lyrics (strictly pointer-events-none) */}
-      {!showResultCard && !showMeetingPrompt && !showPettingBubble && !showWoodenFishBubble && (
-        <LyricStrip lyricLine={media?.lyricLine} visible={showFloatingLyrics} />
-      )}
+      {settings.layout.showLyrics &&
+        !showResultCard &&
+        !showMeetingPrompt &&
+        !showPettingBubble &&
+        !showWoodenFishBubble && (
+          <LyricStrip lyricLine={media?.lyricLine} visible={showFloatingLyrics} />
+        )}
     </div>
   );
 }

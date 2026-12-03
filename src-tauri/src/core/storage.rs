@@ -2,14 +2,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use tracing::warn;
 
 use crate::models::{
-    AppSettings, ClipboardItem, ClipboardItemKind, DailyStatsSummary, GuardMessage,
-    GuardMessagePriority, MeetingAudioSource, MeetingNote, MeetingNoteStatus, MemoItem, ShelfItem,
-    ShelfItemKind, SkillManifest, SttMode, TeleprompterScriptPayload,
+    AppSettings, ClipboardItem, ClipboardItemKind, CustomCompanionItem, DailyStatsSummary,
+    GuardMessage, GuardMessagePriority, MeetingAudioSource, MeetingNote, MeetingNoteStatus,
+    MemoItem, SaveCustomCompanionPayload, ShelfItem, ShelfItemKind, SkillManifest, SttMode,
+    TeleprompterScriptPayload,
 };
+
+const MAX_CUSTOM_COMPANIONS: usize = 20;
+const MAX_CUSTOM_COMPANION_NAME_CHARS: usize = 32;
+const MAX_CUSTOM_COMPANION_IMAGE_DATA_URL_BYTES: usize = 2_200_000;
 
 pub const KEYRING_SERVICE: &str = "ai.island.desktop";
 pub const KEYRING_LLM_API_KEY_ACCOUNT: &str = "llm_api_key";
@@ -236,6 +242,17 @@ impl Storage {
 
             CREATE INDEX IF NOT EXISTS idx_meeting_notes_created_at
                 ON meeting_notes (created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS custom_companions (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                idle_image_data_url TEXT NOT NULL,
+                sing_open_image_data_url TEXT,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_custom_companions_created_at
+                ON custom_companions (created_at DESC);
             ",
         )
         .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
@@ -1542,6 +1559,184 @@ impl Storage {
             .map_err(|e| format!("Failed to delete meeting note: {e}"))?;
         Ok(())
     }
+
+    // ------------------------------------------------------------------------
+    // Custom Companion Persistence (M07 - Sing Together)
+    // ------------------------------------------------------------------------
+
+    fn validate_companion_image_data_url(raw: &str, field_label: &str) -> Result<String, String> {
+        let trimmed = raw.trim();
+        if trimmed.len() > MAX_CUSTOM_COMPANION_IMAGE_DATA_URL_BYTES {
+            return Err(format!(
+                "{field_label}体积过大（最大支持约 1.5MB 原图）"
+            ));
+        }
+
+        let Some((header, b64_part)) = trimmed.split_once(',') else {
+            return Err(format!(
+                "{field_label}格式无效，仅支持 PNG、JPEG、WEBP 或 GIF 的 base64 Data URL"
+            ));
+        };
+
+        let header_lower = header.to_ascii_lowercase();
+        let valid_header = matches!(
+            header_lower.as_str(),
+            "data:image/png;base64"
+                | "data:image/jpeg;base64"
+                | "data:image/jpg;base64"
+                | "data:image/webp;base64"
+                | "data:image/gif;base64"
+        );
+        if !valid_header {
+            return Err(format!(
+                "{field_label}格式不受支持，仅允许 PNG、JPEG、JPG、WEBP 或 GIF（禁止 SVG）"
+            ));
+        }
+
+        if b64_part.is_empty() || b64_part.bytes().any(|b| b.is_ascii_whitespace()) {
+            return Err(format!("{field_label}的 base64 数据无效"));
+        }
+
+        let decoded = BASE64_STANDARD
+            .decode(b64_part)
+            .map_err(|_| format!("{field_label}的 base64 编码解析失败"))?;
+        if decoded.is_empty() {
+            return Err(format!("{field_label}的图片内容不能为空"));
+        }
+
+        Ok(format!("{header_lower},{b64_part}"))
+    }
+
+    fn map_custom_companion_row(
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<CustomCompanionItem> {
+        Ok(CustomCompanionItem {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            idle_image_data_url: row.get(2)?,
+            sing_open_image_data_url: row.get(3)?,
+            created_at: row.get(4)?,
+        })
+    }
+
+    pub fn list_custom_companions(&self) -> Result<Vec<CustomCompanionItem>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, idle_image_data_url, sing_open_image_data_url, created_at
+                 FROM custom_companions
+                 ORDER BY created_at DESC, rowid DESC",
+            )
+            .map_err(|e| format!("Failed to prepare custom_companions query: {e}"))?;
+        let rows = stmt
+            .query_map([], Self::map_custom_companion_row)
+            .map_err(|e| format!("Failed to list custom_companions: {e}"))?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(|e| format!("Failed to map custom_companion row: {e}"))?);
+        }
+        Ok(items)
+    }
+
+    pub fn upsert_custom_companion(
+        &self,
+        payload: SaveCustomCompanionPayload,
+    ) -> Result<CustomCompanionItem, String> {
+        let name = payload.name.trim().to_string();
+        if name.is_empty() {
+            return Err("萌宠名称不能为空".to_string());
+        }
+        if name.chars().count() > MAX_CUSTOM_COMPANION_NAME_CHARS {
+            return Err(format!(
+                "萌宠名称不能超过 {MAX_CUSTOM_COMPANION_NAME_CHARS} 个字符"
+            ));
+        }
+
+        let idle_image_data_url =
+            Self::validate_companion_image_data_url(&payload.idle_image_data_url, "默认状态图片")?;
+        let sing_open_image_data_url = match payload.sing_open_image_data_url {
+            Some(raw) if !raw.trim().is_empty() => Some(
+                Self::validate_companion_image_data_url(&raw, "张嘴唱歌图片")?,
+            ),
+            _ => None,
+        };
+
+        let requested_id = payload
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+
+        let existing_created_at: Option<i64> = if let Some(ref id) = requested_id {
+            conn.query_row(
+                "SELECT created_at FROM custom_companions WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("Failed to lookup custom companion: {e}"))?
+        } else {
+            None
+        };
+
+        if existing_created_at.is_none() {
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM custom_companions", [], |row| row.get(0))
+                .map_err(|e| format!("Failed to count custom companions: {e}"))?;
+            if count as usize >= MAX_CUSTOM_COMPANIONS {
+                return Err(format!(
+                    "最多只能保存 {MAX_CUSTOM_COMPANIONS} 个自定义萌宠，请先删除不需要的萌宠"
+                ));
+            }
+        }
+
+        let id = requested_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let created_at = existing_created_at.unwrap_or_else(crate::models::now_millis);
+
+        conn.execute(
+            "INSERT INTO custom_companions (id, name, idle_image_data_url, sing_open_image_data_url, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               idle_image_data_url = excluded.idle_image_data_url,
+               sing_open_image_data_url = excluded.sing_open_image_data_url",
+            params![
+                id,
+                name,
+                idle_image_data_url,
+                sing_open_image_data_url,
+                created_at,
+            ],
+        )
+        .map_err(|e| format!("Failed to save custom companion: {e}"))?;
+
+        Ok(CustomCompanionItem {
+            id,
+            name,
+            idle_image_data_url,
+            sing_open_image_data_url,
+            created_at,
+        })
+    }
+
+    pub fn delete_custom_companion(&self, id: &str) -> Result<(), String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Database lock poisoned".to_string())?;
+        conn.execute("DELETE FROM custom_companions WHERE id = ?1", params![id])
+            .map_err(|e| format!("Failed to delete custom companion: {e}"))?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1597,6 +1792,180 @@ mod tests {
         assert_eq!(storage.increment_wooden_fish_count().unwrap(), 1);
         assert_eq!(storage.increment_wooden_fish_count().unwrap(), 2);
         assert_eq!(storage.load_settings().worklife.wooden_fish_count, 2);
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sample_png_data_url() -> String {
+        format!(
+            "data:image/png;base64,{}",
+            BASE64_STANDARD.encode([0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        )
+    }
+
+    #[test]
+    fn custom_companion_validates_image_format_size_xss_and_name() {
+        let dir = std::env::temp_dir().join(format!("island_storage_cmp_val_{}", uuid::Uuid::new_v4()));
+        let storage = Storage::open_in_memory(dir.clone()).unwrap();
+        let valid_png = sample_png_data_url();
+
+        // Reject SVG XSS vector on idle or singOpen image.
+        let svg_b64 = BASE64_STANDARD.encode(b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>");
+        let svg_url = format!("data:image/svg+xml;base64,{svg_b64}");
+        assert!(storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: None,
+                name: "BadSVG".to_string(),
+                idle_image_data_url: svg_url.clone(),
+                sing_open_image_data_url: None,
+            })
+            .is_err());
+        assert!(storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: None,
+                name: "BadSingSVG".to_string(),
+                idle_image_data_url: valid_png.clone(),
+                sing_open_image_data_url: Some(svg_url),
+            })
+            .is_err());
+
+        // Reject remote URL, non-base64, invalid base64, empty/overlong name.
+        assert!(storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: None,
+                name: "Remote".to_string(),
+                idle_image_data_url: "https://example.com/a.png".to_string(),
+                sing_open_image_data_url: None,
+            })
+            .is_err());
+        assert!(storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: None,
+                name: "BadB64".to_string(),
+                idle_image_data_url: "data:image/png;base64,not_valid_base64!!".to_string(),
+                sing_open_image_data_url: None,
+            })
+            .is_err());
+        assert!(storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: None,
+                name: "   ".to_string(),
+                idle_image_data_url: valid_png.clone(),
+                sing_open_image_data_url: None,
+            })
+            .is_err());
+        assert!(storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: None,
+                name: "a".repeat(MAX_CUSTOM_COMPANION_NAME_CHARS + 1),
+                idle_image_data_url: valid_png.clone(),
+                sing_open_image_data_url: None,
+            })
+            .is_err());
+
+        // Reject oversized data URL (> 2_200_000 bytes).
+        let huge_payload = "A".repeat(MAX_CUSTOM_COMPANION_IMAGE_DATA_URL_BYTES + 1);
+        let huge_url = format!("data:image/webp;base64,{huge_payload}");
+        assert!(storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: None,
+                name: "Huge".to_string(),
+                idle_image_data_url: huge_url,
+                sing_open_image_data_url: None,
+            })
+            .is_err());
+
+        // Accept valid jpeg/webp/gif/png.
+        for mime in ["jpeg", "jpg", "webp", "gif", "png"] {
+            let item = storage
+                .upsert_custom_companion(SaveCustomCompanionPayload {
+                    id: None,
+                    name: format!("Pet-{mime}"),
+                    idle_image_data_url: format!("data:image/{mime};base64,AQIDBA=="),
+                    sing_open_image_data_url: Some(valid_png.clone()),
+                })
+                .unwrap();
+            assert_eq!(item.name, format!("Pet-{mime}"));
+        }
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn custom_companion_list_upsert_delete_roundtrip_and_limit() {
+        let dir = std::env::temp_dir().join(format!("island_storage_cmp_rt_{}", uuid::Uuid::new_v4()));
+        let storage = Storage::open_in_memory(dir.clone()).unwrap();
+        let valid_png = sample_png_data_url();
+
+        let created = storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: None,
+                name: "  小橘猫  ".to_string(),
+                idle_image_data_url: valid_png.clone(),
+                sing_open_image_data_url: None,
+            })
+            .unwrap();
+        assert_eq!(created.name, "小橘猫");
+        assert!(created.sing_open_image_data_url.is_none());
+
+        let list = storage.list_custom_companions().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0], created);
+
+        // Update existing item preserves id and created_at.
+        let updated = storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: Some(created.id.clone()),
+                name: "大橘猫".to_string(),
+                idle_image_data_url: valid_png.clone(),
+                sing_open_image_data_url: Some("data:image/gif;base64,AQIDBA==".to_string()),
+            })
+            .unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.created_at, created.created_at);
+        assert_eq!(updated.name, "大橘猫");
+        assert_eq!(
+            updated.sing_open_image_data_url.as_deref(),
+            Some("data:image/gif;base64,AQIDBA==")
+        );
+
+        // Fill up to MAX_CUSTOM_COMPANIONS (20).
+        for i in 1..MAX_CUSTOM_COMPANIONS {
+            storage
+                .upsert_custom_companion(SaveCustomCompanionPayload {
+                    id: None,
+                    name: format!("Pet-{i}"),
+                    idle_image_data_url: valid_png.clone(),
+                    sing_open_image_data_url: None,
+                })
+                .unwrap();
+        }
+        assert_eq!(storage.list_custom_companions().unwrap().len(), MAX_CUSTOM_COMPANIONS);
+
+        // 21st creation fails, while updating an existing item still succeeds.
+        assert!(storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: None,
+                name: "Overflow".to_string(),
+                idle_image_data_url: valid_png.clone(),
+                sing_open_image_data_url: None,
+            })
+            .is_err());
+        assert!(storage
+            .upsert_custom_companion(SaveCustomCompanionPayload {
+                id: Some(created.id.clone()),
+                name: "大橘猫Pro".to_string(),
+                idle_image_data_url: valid_png.clone(),
+                sing_open_image_data_url: None,
+            })
+            .is_ok());
+
+        storage.delete_custom_companion(&created.id).unwrap();
+        let after_delete = storage.list_custom_companions().unwrap();
+        assert_eq!(after_delete.len(), MAX_CUSTOM_COMPANIONS - 1);
+        assert!(!after_delete.iter().any(|item| item.id == created.id));
 
         drop(storage);
         let _ = std::fs::remove_dir_all(&dir);

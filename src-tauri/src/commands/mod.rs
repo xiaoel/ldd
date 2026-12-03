@@ -8,11 +8,12 @@ use tracing::{info, warn};
 
 use crate::models::{
     now_millis, today_start_millis, AgentTaskState, AppSettings, ApprovalDecision, AvDeviceState,
-    CalendarEvent, ClipboardItem, DailyStatsSummary, DisplayMetrics, ForegroundContext,
-    GuardIngestPayload, GuardMessage, GuardMessagePriority, GuardSummaryResponse, HitRect,
-    McpConnectionInfo, MediaCommand, MediaControlAction, MediaSnapshot, MeetingAudioSource,
-    MeetingNote, MeetingRecorderState, MeetingSummarizeResponse, MemoItem, OfflineModelStatus,
-    PartialAppSettings, QuickAskRequest, QuickAskResponse, ShelfItem, SkillExecuteResponse,
+    CalendarEvent, ClipboardItem, CustomCompanionItem, DailyStatsSummary, DisplayMetrics,
+    ForegroundContext, GuardIngestPayload, GuardMessage, GuardMessagePriority,
+    GuardSummaryResponse, HitRect, McpConnectionInfo, MediaCommand, MediaControlAction,
+    MediaSnapshot, MeetingAudioSource, MeetingNote, MeetingRecorderState,
+    MeetingSummarizeResponse, MemoItem, OfflineModelStatus, PartialAppSettings, QuickAskRequest,
+    QuickAskResponse, SaveCustomCompanionPayload, ShelfItem, SkillExecuteResponse,
     SkillExportResult, SkillImportResult, SkillManifest, SttMode, SystemMetrics,
     TeleprompterAssistMode, TeleprompterAssistResponse, TeleprompterScriptPayload,
     UpdateDownloadProgress, UpdateInfo, WoodenFishTapResult,
@@ -443,6 +444,76 @@ pub fn companion_reset_hydrate(state: State<'_, AppState>) {
     state.companion.reset_hydrate();
 }
 
+pub(crate) fn save_custom_companion_and_emit(
+    storage: &crate::core::storage::Storage,
+    events: &crate::events::EventBus,
+    payload: SaveCustomCompanionPayload,
+) -> Result<CustomCompanionItem, String> {
+    let saved = storage.upsert_custom_companion(payload)?;
+    let list = storage.list_custom_companions()?;
+    events.emit_companion_custom_updated(&list);
+    Ok(saved)
+}
+
+pub(crate) fn delete_custom_companion_and_emit(
+    storage: &crate::core::storage::Storage,
+    events: &crate::events::EventBus,
+    mcp_port: u16,
+    id: String,
+) -> Result<(), String> {
+    let trimmed_id = id.trim();
+    storage.delete_custom_companion(trimmed_id)?;
+
+    let mut settings = storage.load_settings();
+    if settings.layout.companion_preset == format!("custom:{trimmed_id}") {
+        settings.layout.companion_preset = "cat".to_string();
+        storage.save_settings(&settings)?;
+        settings.mcp_port = mcp_port;
+        events.emit_settings_updated(&settings);
+    }
+
+    let list = storage.list_custom_companions()?;
+    events.emit_companion_custom_updated(&list);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn companion_list_custom(
+    state: State<'_, AppState>,
+) -> Result<Vec<CustomCompanionItem>, String> {
+    state.storage.list_custom_companions()
+}
+
+#[tauri::command]
+pub fn companion_save_custom(
+    id: Option<String>,
+    name: String,
+    idle_image_data_url: String,
+    sing_open_image_data_url: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<CustomCompanionItem, String> {
+    save_custom_companion_and_emit(
+        &state.storage,
+        &state.events,
+        SaveCustomCompanionPayload {
+            id,
+            name,
+            idle_image_data_url,
+            sing_open_image_data_url,
+        },
+    )
+}
+
+#[tauri::command]
+pub fn companion_delete_custom(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    delete_custom_companion_and_emit(
+        &state.storage,
+        &state.events,
+        state.mcp.current_port(),
+        id,
+    )
+}
+
 // ============================================================================
 // System Telemetry (M08) & Foreground Context (M11)
 // ============================================================================
@@ -742,6 +813,8 @@ pub fn config_update(
             }
         }
     }
+
+    state.events.emit_settings_updated(&settings);
 
     Ok(settings)
 }
@@ -1079,6 +1152,121 @@ mod tests {
         assert_eq!(guard[0].1["count"], 1);
         assert_eq!(guard[1].0, crate::events::EVENT_WOODEN_FISH_TAPPED);
         assert_eq!(guard[1].1["count"], 2);
+        drop(guard);
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_patch_persists_show_lyrics_false_and_emits_updated_event() {
+        let dir = std::env::temp_dir().join(format!("island_cmd_cfg_{}", uuid::Uuid::new_v4()));
+        let storage = crate::core::storage::Storage::open_in_memory(dir.clone()).unwrap();
+        let (events, log) = crate::events::EventBus::memory();
+
+        let mut settings = storage.load_settings();
+        assert!(settings.layout.show_lyrics);
+
+        settings.apply_patch(PartialAppSettings {
+            layout: Some(crate::models::PartialIslandLayoutSettings {
+                show_lyrics: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        storage.save_settings(&settings).unwrap();
+        settings.llm.has_api_key = storage.has_llm_api_key();
+        settings.stt.has_cloud_api_key = storage.has_stt_api_key();
+        settings.mcp_port = 37421;
+        events.emit_settings_updated(&settings);
+
+        let reloaded = storage.load_settings();
+        assert!(!reloaded.layout.show_lyrics);
+
+        let guard = log.lock().unwrap();
+        assert_eq!(guard.len(), 1);
+        assert_eq!(guard[0].0, crate::events::EVENT_SETTINGS_UPDATED);
+        assert_eq!(guard[0].0, "island://settings-updated");
+        assert_eq!(guard[0].1["layout"]["showLyrics"], false);
+        drop(guard);
+
+        drop(storage);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn delete_selected_custom_companion_falls_back_to_cat_and_emits_events() {
+        let dir = std::env::temp_dir().join(format!("island_cmd_cmp_{}", uuid::Uuid::new_v4()));
+        let storage = crate::core::storage::Storage::open_in_memory(dir.clone()).unwrap();
+        let (events, log) = crate::events::EventBus::memory();
+
+        let png = format!(
+            "data:image/png;base64,{}",
+            BASE64_STANDARD.encode(PNG_HEADER)
+        );
+        let saved = save_custom_companion_and_emit(
+            &storage,
+            &events,
+            SaveCustomCompanionPayload {
+                id: None,
+                name: "奶牛猫".to_string(),
+                idle_image_data_url: png.clone(),
+                sing_open_image_data_url: None,
+            },
+        )
+        .unwrap();
+
+        let other = save_custom_companion_and_emit(
+            &storage,
+            &events,
+            SaveCustomCompanionPayload {
+                id: None,
+                name: "小柴".to_string(),
+                idle_image_data_url: png,
+                sing_open_image_data_url: None,
+            },
+        )
+        .unwrap();
+
+        // Select `saved` as active companion preset.
+        let mut settings = storage.load_settings();
+        settings.apply_patch(PartialAppSettings {
+            layout: Some(crate::models::PartialIslandLayoutSettings {
+                companion_preset: Some(format!("custom:{}", saved.id)),
+                singing_praise_sound: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        storage.save_settings(&settings).unwrap();
+        log.lock().unwrap().clear();
+
+        // Deleting a different custom companion does NOT reset companion_preset.
+        delete_custom_companion_and_emit(&storage, &events, 37421, other.id.clone()).unwrap();
+        assert_eq!(
+            storage.load_settings().layout.companion_preset,
+            format!("custom:{}", saved.id)
+        );
+        {
+            let guard = log.lock().unwrap();
+            assert_eq!(guard.len(), 1);
+            assert_eq!(guard[0].0, crate::events::EVENT_COMPANION_CUSTOM_UPDATED);
+        }
+        log.lock().unwrap().clear();
+
+        // Deleting the currently selected custom companion resets preset to "cat" and emits settings + list updates.
+        delete_custom_companion_and_emit(&storage, &events, 37421, saved.id.clone()).unwrap();
+        let reloaded = storage.load_settings();
+        assert_eq!(reloaded.layout.companion_preset, "cat");
+        assert!(reloaded.layout.singing_praise_sound);
+
+        let guard = log.lock().unwrap();
+        assert_eq!(guard.len(), 2);
+        assert_eq!(guard[0].0, crate::events::EVENT_SETTINGS_UPDATED);
+        assert_eq!(guard[0].1["layout"]["companionPreset"], "cat");
+        assert_eq!(guard[0].1["mcpPort"], 37421);
+        assert_eq!(guard[1].0, crate::events::EVENT_COMPANION_CUSTOM_UPDATED);
+        assert_eq!(guard[1].1.as_array().unwrap().len(), 0);
         drop(guard);
 
         drop(storage);

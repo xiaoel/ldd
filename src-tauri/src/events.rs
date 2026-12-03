@@ -6,13 +6,14 @@ use tauri::Emitter;
 use tracing::warn;
 
 use crate::models::{
-    AgentTaskState, ApprovalExpiredPayload, ApprovalRequest, AvDeviceState, CalendarEvent,
-    ClipboardItem, CompanionActivityEvent, DragWakePayload, ForegroundContext, FullscreenState,
-    GuardMessage, GuardSummaryProgress, HudEvent, IslandNotificationPayload, MediaSnapshot,
-    MeetingRecorderState, MeetingSummaryProgress, MeetingTranscriptUpdatedPayload,
-    NativeDropPayload, OfflineModelStatus, QuickAskProgress, QuickAskTogglePayload,
-    SkillExecutionResult, SkillManifest, SystemMetrics, TeleprompterAssistProgress,
-    TeleprompterTogglePayload, UpdateDownloadProgress, WoodenFishTapResult,
+    AgentTaskState, AppSettings, ApprovalExpiredPayload, ApprovalRequest, AvDeviceState,
+    CalendarEvent, ClipboardItem, CompanionActivityEvent, CustomCompanionItem, DragWakePayload,
+    ForegroundContext, FullscreenState, GuardMessage, GuardSummaryProgress, HudEvent,
+    IslandNotificationPayload, MediaSnapshot, MeetingRecorderState, MeetingSummaryProgress,
+    MeetingTranscriptUpdatedPayload, NativeDropPayload, OfflineModelStatus, QuickAskProgress,
+    QuickAskTogglePayload, SkillExecutionResult, SkillManifest, SystemMetrics,
+    TeleprompterAssistProgress, TeleprompterTogglePayload, UpdateDownloadProgress,
+    WoodenFishTapResult,
 };
 
 pub const EVENT_DRAG_WAKE: &str = "island://drag-wake";
@@ -29,6 +30,7 @@ pub const EVENT_HUD_TRIGGERED: &str = "hud://triggered";
 pub const EVENT_TELEPROMPTER_TOGGLE_REQUESTED: &str = "teleprompter://toggle-requested";
 pub const EVENT_TELEPROMPTER_ASSIST_PROGRESS: &str = "teleprompter://assist-progress";
 pub const EVENT_COMPANION_ACTIVITY: &str = "companion://activity";
+pub const EVENT_COMPANION_CUSTOM_UPDATED: &str = "companion://custom-updated";
 pub const EVENT_SYSTEM_METRICS: &str = "system://metrics";
 pub const EVENT_CLIPBOARD_UPDATED: &str = "clipboard://updated";
 pub const EVENT_QUICK_ASK_TOGGLE_REQUESTED: &str = "quick_ask://toggle-requested";
@@ -38,6 +40,7 @@ pub const EVENT_GUARD_URGENT_ALERT: &str = "guard://urgent-alert";
 pub const EVENT_GUARD_SUMMARY_PROGRESS: &str = "guard://summary-progress";
 pub const EVENT_SKILLS_UPDATED: &str = "skills://updated";
 pub const EVENT_FULLSCREEN_CHANGED: &str = "island://fullscreen-changed";
+pub const EVENT_SETTINGS_UPDATED: &str = "island://settings-updated";
 pub const EVENT_CALENDAR_UPDATED: &str = "calendar://updated";
 pub const EVENT_MEETING_STATE_UPDATED: &str = "meeting://state-updated";
 pub const EVENT_MEETING_TRANSCRIPT_UPDATED: &str = "meeting://transcript-updated";
@@ -143,6 +146,10 @@ impl EventBus {
         self.emit_raw(EVENT_COMPANION_ACTIVITY, payload);
     }
 
+    pub fn emit_companion_custom_updated(&self, payload: &[CustomCompanionItem]) {
+        self.emit_raw(EVENT_COMPANION_CUSTOM_UPDATED, payload.to_vec());
+    }
+
     pub fn emit_system_metrics(&self, payload: SystemMetrics) {
         self.emit_raw(EVENT_SYSTEM_METRICS, payload);
     }
@@ -205,5 +212,9 @@ impl EventBus {
 
     pub fn emit_wooden_fish_tapped(&self, payload: WoodenFishTapResult) {
         self.emit_raw(EVENT_WOODEN_FISH_TAPPED, payload);
+    }
+
+    pub fn emit_settings_updated(&self, payload: &AppSettings) {
+        self.emit_raw(EVENT_SETTINGS_UPDATED, payload.clone());
     }
 }

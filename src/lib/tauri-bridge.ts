@@ -8,6 +8,7 @@ import {
   type ClipboardItem,
   type CommandContractMap,
   type CommandName,
+  type CustomCompanionItem,
   type DailyStatsSummary,
   type DisplayMetrics,
   type EventName,
@@ -26,6 +27,7 @@ import {
   type OfflineModelStatus,
   type PartialAppSettings,
   type QuickAskRequest,
+  type SaveCustomCompanionPayload,
   type ShelfItem,
   type SkillExportResult,
   type SkillImportResult,
@@ -60,7 +62,6 @@ export function isTauriRuntime(): boolean {
 // ============================================================================
 
 const DEMO_CHANNEL_NAME = 'island-ai-bridge-sync-v1';
-const SETTINGS_SYNC_EVENT = 'island://settings-updated';
 const TELEPROMPTER_SCRIPT_SYNC_EVENT = 'island://teleprompter-script-updated';
 const COMPANION_PET_SYNC_EVENT = 'island://companion-pet-trigger';
 const DEMO_RESET_SYNC_EVENT = 'island://demo-reset';
@@ -82,7 +83,8 @@ function getBroadcastChannel(): BroadcastChannel | null {
           dispatchLocalEvent(data.event, data.payload);
         }
       };
-    } catch {
+    } catch (err) {
+      console.warn('[tauri-bridge] BroadcastChannel init failed:', err);
       return null;
     }
   }
@@ -95,8 +97,8 @@ function dispatchLocalEvent(event: string, payload: unknown): void {
   for (const fn of set) {
     try {
       fn(payload);
-    } catch {
-      // Isolate listener errors
+    } catch (err) {
+      console.warn(`[tauri-bridge] local listener for "${event}" threw:`, err);
     }
   }
 }
@@ -120,15 +122,18 @@ async function emitInternalCrossWindow(event: string, payload: unknown): Promise
       const { emit } = await import('@tauri-apps/api/event');
       await emit(event, payload);
       return;
-    } catch {
-      // Fallback below if Tauri emit fails
+    } catch (err) {
+      console.warn(
+        `[tauri-bridge] Tauri emit("${event}") failed, falling back to local/BroadcastChannel:`,
+        err,
+      );
     }
   }
   dispatchLocalEvent(event, payload);
   try {
     getBroadcastChannel()?.postMessage({ event, payload });
-  } catch {
-    // Ignore
+  } catch (err) {
+    console.warn(`[tauri-bridge] BroadcastChannel.postMessage("${event}") failed:`, err);
   }
 }
 
@@ -142,8 +147,11 @@ async function listenInternalCrossWindow<T>(
       return await listen<T>(event, (ev) => {
         handler(ev.payload);
       });
-    } catch {
-      // Fallback to local/BroadcastChannel below
+    } catch (err) {
+      console.warn(
+        `[tauri-bridge] Tauri listen("${event}") failed, falling back to local/BroadcastChannel:`,
+        err,
+      );
     }
   }
   return subscribeLocalEvent(event, (p) => {
@@ -163,13 +171,13 @@ export async function emitBridgeEvent<K extends EventName>(
 }
 
 export async function broadcastSettingsUpdated(settings: AppSettings): Promise<void> {
-  await emitInternalCrossWindow(SETTINGS_SYNC_EVENT, settings);
+  await emitInternalCrossWindow(EVENTS.SETTINGS_UPDATED, settings);
 }
 
 export async function listenSettingsUpdated(
   handler: (settings: AppSettings) => void,
 ): Promise<UnlistenFn> {
-  return listenInternalCrossWindow<AppSettings>(SETTINGS_SYNC_EVENT, handler);
+  return listenInternalCrossWindow<AppSettings>(EVENTS.SETTINGS_UPDATED, handler);
 }
 
 export async function broadcastTeleprompterScriptUpdated(
@@ -217,6 +225,7 @@ export async function listenDemoResetBroadcast(
 
 const MOCK_SETTINGS_STORAGE_KEY = 'island-ai-mock-settings-v1';
 const MOCK_TELEPROMPTER_STORAGE_KEY = 'island-ai-mock-teleprompter-v1';
+const MOCK_CUSTOM_COMPANIONS_STORAGE_KEY = 'island-ai-mock-custom-companions-v1';
 const MOCK_1PX_PNG_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
@@ -257,6 +266,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     fullscreenWhitelist: ['Code.exe', 'Cursor.exe', 'WindowsTerminal.exe'],
     showLyrics: true,
     companionPreset: 'cat',
+    singingPraiseSound: false,
+    clickToExpand: true,
   },
   teleprompter: {
     excludeFromCapture: true,
@@ -423,8 +434,29 @@ function loadMockTeleprompterScript(): TeleprompterScriptPayload {
   }
 }
 
+function loadMockCustomCompanions(): CustomCompanionItem[] {
+  try {
+    const raw = localStorage.getItem(MOCK_CUSTOM_COMPANIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is CustomCompanionItem =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as CustomCompanionItem).id === 'string' &&
+        typeof (item as CustomCompanionItem).name === 'string' &&
+        typeof (item as CustomCompanionItem).idleImageDataUrl === 'string' &&
+        typeof (item as CustomCompanionItem).createdAt === 'number',
+    );
+  } catch {
+    return [];
+  }
+}
+
 let mockSettings: AppSettings = loadMockSettings();
 let mockTeleprompterScript: TeleprompterScriptPayload = loadMockTeleprompterScript();
+let mockCustomCompanions: CustomCompanionItem[] = loadMockCustomCompanions();
 let mockAvState: AvDeviceState = { cameraActive: false, micActive: false };
 let mockShelf: ShelfItem[] = [];
 let mockMedia: MediaSnapshot | null = null;
@@ -565,9 +597,9 @@ let mockModelDownloadTimer: number | null = null;
 let mockUpdaterTimer: number | null = null;
 
 let mockUpdateInfo: UpdateInfo = {
-  currentVersion: '1.0.6',
+  currentVersion: '1.1.0',
   latestVersion: '1.1.0',
-  hasUpdate: true,
+  hasUpdate: false,
   releaseName: 'IslandAI v1.1.0 — 备忘录、会议纪要与一键更新',
   releaseNotes:
     '### 本次更新亮点\n- 新增 **Markdown 渲染** 与可放大分析结果卡片，一键收藏到备忘录\n- 新增 **备忘录** 与 **会议纪要**（支持云端 Whisper 与 151MB 本地离线模型）\n- 增强 **实时同步歌词** 展示与 **GitHub 一键自动更新**',
@@ -642,6 +674,17 @@ function persistMockTeleprompterScript(): void {
     localStorage.setItem(
       MOCK_TELEPROMPTER_STORAGE_KEY,
       JSON.stringify(mockTeleprompterScript),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function persistMockCustomCompanions(): void {
+  try {
+    localStorage.setItem(
+      MOCK_CUSTOM_COMPANIONS_STORAGE_KEY,
+      JSON.stringify(mockCustomCompanions),
     );
   } catch {
     // Ignore storage quota errors
@@ -1477,6 +1520,65 @@ async function handleMockCommand<K extends CommandName>(
       return undefined as CommandContractMap[K]['result'];
     }
 
+    case COMMANDS.COMPANION_LIST_CUSTOM: {
+      return structuredClone(mockCustomCompanions) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.COMPANION_SAVE_CUSTOM: {
+      const payload = args as SaveCustomCompanionPayload;
+      const requestedId = payload.id?.trim();
+      const existing = requestedId
+        ? mockCustomCompanions.find((item) => item.id === requestedId)
+        : undefined;
+      const id =
+        requestedId ||
+        `pet_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const item: CustomCompanionItem = {
+        id,
+        name: payload.name.trim() || '自定义萌宠',
+        idleImageDataUrl: payload.idleImageDataUrl,
+        ...(payload.singOpenImageDataUrl?.trim()
+          ? { singOpenImageDataUrl: payload.singOpenImageDataUrl }
+          : {}),
+        createdAt: existing?.createdAt ?? Date.now(),
+      };
+      if (existing) {
+        mockCustomCompanions = mockCustomCompanions.map((entry) =>
+          entry.id === id ? item : entry,
+        );
+      } else {
+        mockCustomCompanions = [item, ...mockCustomCompanions];
+      }
+      persistMockCustomCompanions();
+      void emitBridgeEvent(
+        EVENTS.COMPANION_CUSTOM_UPDATED,
+        structuredClone(mockCustomCompanions),
+      );
+      return structuredClone(item) as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.COMPANION_DELETE_CUSTOM: {
+      const { id } = args as { id: string };
+      mockCustomCompanions = mockCustomCompanions.filter((item) => item.id !== id);
+      persistMockCustomCompanions();
+      void emitBridgeEvent(
+        EVENTS.COMPANION_CUSTOM_UPDATED,
+        structuredClone(mockCustomCompanions),
+      );
+      if (mockSettings.layout.companionPreset === `custom:${id}`) {
+        mockSettings = {
+          ...mockSettings,
+          layout: {
+            ...mockSettings.layout,
+            companionPreset: 'cat',
+          },
+        };
+        persistMockSettings();
+        void emitBridgeEvent(EVENTS.SETTINGS_UPDATED, structuredClone(mockSettings));
+      }
+      return undefined as CommandContractMap[K]['result'];
+    }
+
     case COMMANDS.SYSTEM_GET_METRICS:
       mockMetrics = {
         ...mockMetrics,
@@ -2058,6 +2160,7 @@ async function handleMockCommand<K extends CommandName>(
           : (mockSettings.worklife ?? structuredClone(DEFAULT_WORKLIFE_SETTINGS)),
       };
       persistMockSettings();
+      void emitInternalCrossWindow(EVENTS.SETTINGS_UPDATED, structuredClone(mockSettings));
       return structuredClone(mockSettings) as CommandContractMap[K]['result'];
     }
 

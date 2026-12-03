@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type {
   AgentTaskState,
+  CustomCompanionItem,
   HudEvent,
   IslandLayoutSettings,
   IslandNotificationPayload,
@@ -27,7 +28,7 @@ import type {
   NotificationTone,
   WorkLifeSettings,
 } from '@contracts/ipc';
-import type { CompanionMood } from '@/stores/companion-store';
+import { useCompanionStore, type CompanionMood } from '@/stores/companion-store';
 import type { PomodoroPhase } from '@/stores/system-store';
 import { formatClock, formatDuration, safeAccentColor } from '@/lib/format';
 import {
@@ -58,6 +59,9 @@ interface CompactViewProps {
   companionMood: CompanionMood;
   hydrateSuggested: boolean;
   onPetCompanion: () => void;
+  singMouthOpen?: boolean;
+  singEnergy?: number;
+  customCompanions?: CustomCompanionItem[];
   worklife?: WorkLifeSettings;
   worklifePrivacyHidden?: boolean;
 }
@@ -111,9 +115,19 @@ export function CompactView({
   companionMood,
   hydrateSuggested,
   onPetCompanion,
+  singMouthOpen,
+  singEnergy,
+  customCompanions,
   worklife,
   worklifePrivacyHidden = false,
 }: CompactViewProps) {
+  const storeSingMouthOpen = useCompanionStore((s) => s.singMouthOpen);
+  const storeSingEnergy = useCompanionStore((s) => s.singEnergy);
+  const storeCustomCompanions = useCompanionStore((s) => s.customCompanions);
+
+  const resolvedSingMouthOpen = singMouthOpen ?? storeSingMouthOpen;
+  const resolvedSingEnergy = singEnergy ?? storeSingEnergy;
+  const resolvedCustomCompanions = customCompanions ?? storeCustomCompanions;
   const worklifeActive = Boolean(worklife?.enabled && !worklifePrivacyHidden);
   const [now, setNow] = useState(() => new Date());
 
@@ -264,7 +278,14 @@ export function CompactView({
               title="点我摸头互动"
               className="flex cursor-pointer items-center justify-center rounded-full focus:outline-none"
             >
-              <CompanionSprite preset={companionPreset} mood={companionMood} size="sm" />
+              <CompanionSprite
+                preset={companionPreset}
+                mood={companionMood}
+                size="sm"
+                mouthOpen={resolvedSingMouthOpen}
+                singEnergy={resolvedSingEnergy}
+                customCompanions={resolvedCustomCompanions}
+              />
             </button>
           ) : (
             <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-300" />
@@ -314,7 +335,13 @@ export function CompactView({
             <button
               type="button"
               onClick={handleCompanionClick}
-              title={hydrateSuggested ? '点击打卡喝水' : '点我摸头互动'}
+              title={
+                hydrateSuggested
+                  ? '点击打卡喝水'
+                  : companionMood === 'singing'
+                    ? '正在合唱中 · 点击摸头互动'
+                    : '点我摸头互动'
+              }
               className="flex cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110 active:scale-90 focus:outline-none"
             >
               <CompanionSprite
@@ -322,6 +349,9 @@ export function CompactView({
                 mood={companionMood}
                 size="sm"
                 accentHex={media.accentHex}
+                mouthOpen={resolvedSingMouthOpen}
+                singEnergy={resolvedSingEnergy}
+                customCompanions={resolvedCustomCompanions}
               />
             </button>
           )}
@@ -359,7 +389,14 @@ export function CompactView({
               title="点我摸头鼓励"
               className="flex cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110 active:scale-90 focus:outline-none"
             >
-              <CompanionSprite preset={companionPreset} mood={companionMood} size="sm" />
+              <CompanionSprite
+                preset={companionPreset}
+                mood={companionMood}
+                size="sm"
+                mouthOpen={resolvedSingMouthOpen}
+                singEnergy={resolvedSingEnergy}
+                customCompanions={resolvedCustomCompanions}
+              />
             </button>
           ) : (
             <span className="relative flex h-2 w-2 shrink-0">
@@ -394,7 +431,14 @@ export function CompactView({
               title="专注中 · 点我摸头"
               className="flex cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110 active:scale-90 focus:outline-none"
             >
-              <CompanionSprite preset={companionPreset} mood={companionMood} size="sm" />
+              <CompanionSprite
+                preset={companionPreset}
+                mood={companionMood}
+                size="sm"
+                mouthOpen={resolvedSingMouthOpen}
+                singEnergy={resolvedSingEnergy}
+                customCompanions={resolvedCustomCompanions}
+              />
             </button>
           ) : (
             <Timer
@@ -429,7 +473,14 @@ export function CompactView({
             title={hydrateSuggested ? '久坐提醒：点击打卡喝水' : '点我摸头互动'}
             className="flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-110 active:scale-90 focus:outline-none"
           >
-            <CompanionSprite preset={companionPreset} mood={companionMood} size="sm" />
+            <CompanionSprite
+              preset={companionPreset}
+              mood={companionMood}
+              size="sm"
+              mouthOpen={resolvedSingMouthOpen}
+              singEnergy={resolvedSingEnergy}
+              customCompanions={resolvedCustomCompanions}
+            />
           </button>
         ) : (
           <span className="animate-idle-breathe ml-1 h-[6px] w-[6px] shrink-0 rounded-full bg-zinc-200/85 shadow-[0_0_8px_rgba(255,255,255,0.45)]" />
