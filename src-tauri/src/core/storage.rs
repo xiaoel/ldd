@@ -494,7 +494,7 @@ impl Storage {
             .prepare(
                 "SELECT id, kind, name, path, preview_text, thumb_base64, mime_type, size_bytes, created_at
                  FROM shelf_items
-                 ORDER BY created_at DESC",
+                 ORDER BY created_at DESC, rowid DESC",
             )
             .map_err(|e| format!("Failed to prepare shelf query: {e}"))?;
 
@@ -562,7 +562,7 @@ impl Storage {
             "SELECT id, kind, name, path, preview_text, thumb_base64, mime_type, size_bytes, created_at
              FROM shelf_items
              WHERE id IN ({placeholders})
-             ORDER BY created_at DESC"
+             ORDER BY created_at DESC, rowid DESC"
         );
 
         let conn = self

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -303,10 +303,21 @@ impl ShelfService {
     }
 
     pub fn resolve_existing_paths(&self, ids: &[String]) -> Result<Vec<String>, String> {
-        let items = self.storage.get_shelf_items_by_ids(ids)?;
-        let mut paths = Vec::with_capacity(items.len());
+        let fetched = self.storage.get_shelf_items_by_ids(ids)?;
+        let mut by_id: HashMap<String, ShelfItem> = fetched
+            .into_iter()
+            .map(|item| (item.id.clone(), item))
+            .collect();
+        let mut ordered_items = Vec::with_capacity(by_id.len());
+        for id in ids {
+            if let Some(item) = by_id.remove(id) {
+                ordered_items.push(item);
+            }
+        }
 
-        for mut item in items {
+        let mut paths = Vec::with_capacity(ordered_items.len());
+
+        for mut item in ordered_items {
             if let Some(p) = item.path.as_ref().filter(|p| Path::new(p).exists()) {
                 paths.push(p.clone());
                 continue;
@@ -864,6 +875,7 @@ mod tests {
         let storage = Storage::open_in_memory(dir.clone()).unwrap();
         let shelf = ShelfService::new(storage.clone());
 
+        let base_ts = now_millis();
         let text_item = ShelfItem {
             id: "text-item-12345678".to_string(),
             kind: ShelfItemKind::Text,
@@ -873,7 +885,7 @@ mod tests {
             thumb_base64: None,
             mime_type: "text/plain".to_string(),
             size_bytes: 0,
-            created_at: now_millis(),
+            created_at: base_ts,
             missing: None,
         };
         let url_item = ShelfItem {
@@ -885,7 +897,8 @@ mod tests {
             thumb_base64: None,
             mime_type: "text/uri-list".to_string(),
             size_bytes: 0,
-            created_at: now_millis(),
+            // Explicitly newer than text_item to verify caller ID order wins over created_at DESC.
+            created_at: base_ts + 1,
             missing: None,
         };
         storage.insert_shelf_item(&text_item).unwrap();
@@ -918,6 +931,69 @@ mod tests {
             .resolve_existing_paths(std::slice::from_ref(&text_item.id))
             .unwrap();
         assert_eq!(resolved_again, vec![resolved[0].clone()]);
+
+        // Caller order, deduplication, and ignoring missing IDs must remain deterministic
+        let resolved_dedup = shelf
+            .resolve_existing_paths(&[
+                url_item.id.clone(),
+                "missing-id".to_string(),
+                text_item.id.clone(),
+                url_item.id.clone(),
+            ])
+            .unwrap();
+        assert_eq!(resolved_dedup, vec![resolved[1].clone(), resolved[0].clone()]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shelf_queries_order_deterministically_within_same_millisecond() {
+        let dir = make_temp_dir("same_ms_order");
+        let storage = Storage::open_in_memory(dir.clone()).unwrap();
+        let same_ts = 1_700_000_000_000;
+
+        let first = ShelfItem {
+            id: "item-first".to_string(),
+            kind: ShelfItemKind::Text,
+            name: "first".to_string(),
+            path: None,
+            preview_text: Some("first".to_string()),
+            thumb_base64: None,
+            mime_type: "text/plain".to_string(),
+            size_bytes: 5,
+            created_at: same_ts,
+            missing: None,
+        };
+        let second = ShelfItem {
+            id: "item-second".to_string(),
+            kind: ShelfItemKind::Text,
+            name: "second".to_string(),
+            path: None,
+            preview_text: Some("second".to_string()),
+            thumb_base64: None,
+            mime_type: "text/plain".to_string(),
+            size_bytes: 6,
+            created_at: same_ts,
+            missing: None,
+        };
+        storage.insert_shelf_item(&first).unwrap();
+        storage.insert_shelf_item(&second).unwrap();
+
+        let listed_ids: Vec<String> = storage
+            .list_shelf_items()
+            .unwrap()
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(listed_ids, vec!["item-second", "item-first"]);
+
+        let queried_ids: Vec<String> = storage
+            .get_shelf_items_by_ids(&[first.id.clone(), second.id.clone()])
+            .unwrap()
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(queried_ids, vec!["item-second", "item-first"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

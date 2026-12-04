@@ -405,7 +405,7 @@ export function WebDemoShell() {
           IslandAI
         </span>
         <span className="font-mono-num rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10.5px] font-medium text-zinc-400 ring-1 ring-white/[0.08]">
-          v1.3.0
+          v1.3.1
         </span>
         <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300 ring-1 ring-emerald-400/25">
           <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />

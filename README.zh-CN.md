@@ -138,7 +138,7 @@
 
 ## 平台支持与下载
 
-当前发布版本：**`v1.3.0`**，前往 **[GitHub Releases](https://github.com/xiaoel/ldd/releases/latest)** 下载对应平台安装包。
+当前发布版本：**`v1.3.1`**，前往 **[GitHub Releases](https://github.com/xiaoel/ldd/releases/latest)** 下载对应平台安装包。
 
 ### Windows 10 / 11 (`x64`)
 
@@ -208,5 +208,5 @@ pnpm tauri build
 
 ### GitHub Actions 自动化发布与 Web Demo 部署
 
-- **桌面端发布（`.github/workflows/release.yml`）**：推送版本标签（如 `git tag v1.3.0 && git push origin v1.3.0`）或手动触发 `workflow_dispatch`，自动执行 `tsc --noEmit`、`pnpm build`、`cargo clippy` 与 `cargo test`，并构建上传 macOS Universal（`.dmg` / `.app.tar.gz` + `island-mcp-stdio`）及 Windows x64（`NSIS`、`MSI`、便携版 `.exe`）资产至 GitHub Releases。
+- **桌面端发布（`.github/workflows/release.yml`）**：推送版本标签（如 `git tag v1.3.1 && git push origin v1.3.1`）或手动触发 `workflow_dispatch`，自动执行 `tsc --noEmit`、`pnpm build`、`cargo clippy` 与 `cargo test`，并构建上传 macOS Universal（`.dmg` / `.app.tar.gz` + `island-mcp-stdio`）及 Windows x64（`NSIS`、`MSI`、便携版 `.exe`）资产至 GitHub Releases。
 - **GitHub Pages Web Demo（`.github/workflows/pages.yml`）**：向 `main` 分支推送前端相关变更或手动触发 `workflow_dispatch`，自动执行 TypeScript 检查与 `pnpm build:demo`，并将 `dist` 部署至 [https://xiaoel.github.io/ldd/](https://xiaoel.github.io/ldd/)。
