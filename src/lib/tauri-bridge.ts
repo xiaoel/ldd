@@ -66,6 +66,7 @@ const DEMO_CHANNEL_NAME = 'island-ai-bridge-sync-v1';
 const TELEPROMPTER_SCRIPT_SYNC_EVENT = 'island://teleprompter-script-updated';
 const COMPANION_PET_SYNC_EVENT = 'island://companion-pet-trigger';
 const DEMO_RESET_SYNC_EVENT = 'island://demo-reset';
+const DEMO_OPEN_SETTINGS_EVENT = 'island://demo-open-settings';
 
 type GenericListener = (payload: unknown) => void;
 const localListeners = new Map<string, Set<GenericListener>>();
@@ -216,6 +217,12 @@ export async function listenDemoResetBroadcast(
   handler: () => void,
 ): Promise<UnlistenFn> {
   return listenInternalCrossWindow<{ at: number }>(DEMO_RESET_SYNC_EVENT, () => {
+    handler();
+  });
+}
+
+export function listenDemoOpenSettings(handler: () => void): UnlistenFn {
+  return subscribeLocalEvent(DEMO_OPEN_SETTINGS_EVENT, () => {
     handler();
   });
 }
@@ -1120,6 +1127,10 @@ async function handleMockCommand<K extends CommandName>(
       return undefined as CommandContractMap[K]['result'];
 
     case COMMANDS.OPEN_SETTINGS_WINDOW: {
+      if (localListeners.get(DEMO_OPEN_SETTINGS_EVENT)?.size) {
+        dispatchLocalEvent(DEMO_OPEN_SETTINGS_EVENT, { at: Date.now() });
+        return undefined as CommandContractMap[K]['result'];
+      }
       if (typeof window !== 'undefined') {
         const url = new URL(window.location.href);
         url.searchParams.set('view', 'settings');

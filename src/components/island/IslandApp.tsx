@@ -50,7 +50,7 @@ const ISLAND_SPRING = {
 const HOVER_EXPAND_DELAY_MS = 180;
 const LEAVE_COLLAPSE_DELAY_MS = 450;
 
-export function IslandApp() {
+export function IslandApp({ demoMode = false }: { demoMode?: boolean } = {}) {
   const { mode, modalKind } = useResolvedIslandState();
 
   const media = useMediaStore((s) => s.media);
@@ -581,7 +581,7 @@ export function IslandApp() {
     return (
       <div
         data-island-mode="fullscreen-hidden"
-        className="h-[640px] w-[820px] bg-transparent"
+        className={`h-[640px] w-[820px] bg-transparent${demoMode ? ' pointer-events-none' : ''}`}
         aria-hidden
       />
     );
@@ -855,12 +855,37 @@ export function IslandApp() {
           ? 'ring-1 ring-white/14 shadow-[0_14px_38px_-8px_rgba(0,0,0,0.78)]'
           : 'island-shell';
 
+  const splitSatelliteNode =
+    satelliteMeeting || satelliteAgent || satellitePomodoro ? (
+      <SplitSatellite
+        ref={satelliteRef}
+        task={satelliteAgent}
+        pomodoro={satellitePomodoro}
+        meeting={satelliteMeeting}
+        onLayoutSync={requestHitBoxSync}
+        onClick={() => {
+          clearTimers();
+          if (satelliteMeeting) {
+            if (satelliteMeeting.joinUrl) {
+              void useCalendarStore.getState().openJoin(satelliteMeeting.joinUrl);
+            } else {
+              setExpanded(true, 'media');
+            }
+            return;
+          }
+          setExpanded(true, satelliteAgent ? 'agent' : 'media');
+        }}
+      />
+    ) : null;
+
   return (
     <div
       data-island-mode={mode}
       data-modal-kind={modalKind ?? undefined}
       data-dock-edge={effectiveDockEdge}
-      className="relative h-[640px] w-[820px] bg-transparent overflow-hidden select-none"
+      className={`relative h-[640px] w-[820px] bg-transparent overflow-hidden select-none${
+        demoMode ? ' pointer-events-none' : ''
+      }`}
     >
       <div
         className={`absolute flex flex-col ${anchorAlignClass}`}
@@ -897,7 +922,7 @@ export function IslandApp() {
               isDraggingIsland
                 ? 'ring-1 ring-sky-400/60 shadow-[0_0_24px_rgba(56,189,248,0.28)]'
                 : ''
-            }`}
+            }${demoMode ? ' pointer-events-auto' : ''}`}
           >
             {/* Flowing edge shimmer while Magic Slot Skill or Quick Ask is actively computing */}
             {(isSkillRunning || (modalKind === 'quick_ask' && quickAskStatus === 'running')) &&
@@ -1063,27 +1088,17 @@ export function IslandApp() {
 
           {/* P7 Concurrent Split Satellite (Meeting > Active Agent Ring > Pomodoro Ring) */}
           <AnimatePresence onExitComplete={requestHitBoxSync}>
-            {(satelliteMeeting || satelliteAgent || satellitePomodoro) && (
-              <SplitSatellite
-                ref={satelliteRef}
-                task={satelliteAgent}
-                pomodoro={satellitePomodoro}
-                meeting={satelliteMeeting}
-                onLayoutSync={requestHitBoxSync}
-                onClick={() => {
-                  clearTimers();
-                  if (satelliteMeeting) {
-                    if (satelliteMeeting.joinUrl) {
-                      void useCalendarStore.getState().openJoin(satelliteMeeting.joinUrl);
-                    } else {
-                      setExpanded(true, 'media');
-                    }
-                    return;
-                  }
-                  setExpanded(true, satelliteAgent ? 'agent' : 'media');
-                }}
-              />
-            )}
+            {splitSatelliteNode &&
+              (demoMode ? (
+                <div
+                  key="demo-satellite-wrap"
+                  className="pointer-events-auto flex shrink-0 items-center"
+                >
+                  {splitSatelliteNode}
+                </div>
+              ) : (
+                splitSatelliteNode
+              ))}
           </AnimatePresence>
         </div>
 
@@ -1107,6 +1122,7 @@ export function IslandApp() {
       <AnimatePresence onExitComplete={requestHitBoxSync}>
         {showResultCard && (
           <div
+            className={demoMode ? 'pointer-events-auto' : undefined}
             onMouseEnter={handleResultCardEnter}
             onMouseLeave={handleInteractiveLeave}
           >
@@ -1129,7 +1145,9 @@ export function IslandApp() {
             transition={ISLAND_SPRING}
             onUpdate={requestHitBoxSync}
             onAnimationComplete={requestHitBoxSync}
-            className="island-shell mt-2 flex items-center gap-2.5 rounded-full px-3 py-1.5 text-zinc-100"
+            className={`island-shell mt-2 flex items-center gap-2.5 rounded-full px-3 py-1.5 text-zinc-100${
+              demoMode ? ' pointer-events-auto' : ''
+            }`}
           >
             <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500/18 text-emerald-300 ring-1 ring-emerald-400/30">
               <Video className="h-3 w-3" />

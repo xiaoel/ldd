@@ -38,6 +38,24 @@ html[data-view="settings"] #root {
   -webkit-user-select: text;
 }
 
+html[data-view="demo"],
+html[data-view="demo"] body,
+html[data-view="demo"] #root {
+  background: #06080d;
+  color: #f4f4f5;
+  height: auto;
+  min-height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+[data-demo-settings-modal] > div {
+  width: 100% !important;
+  height: 100% !important;
+}
+
 .font-mono-num {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
