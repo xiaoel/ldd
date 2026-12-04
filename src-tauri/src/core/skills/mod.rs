@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
@@ -307,10 +308,6 @@ impl SkillService {
             .find_by_id(&skill_id)
             .ok_or_else(|| format!("Unknown skill id: {skill_id}"))?;
 
-        if skill.executor.executor_type == SkillExecutorType::LocalTransform {
-            return Err("暂不支持本地转换类型 Skill (local_transform)".to_string());
-        }
-
         let verified_inputs = self.validate_inputs(&inputs)?;
 
         let run_id = Uuid::new_v4().to_string();
@@ -346,11 +343,8 @@ impl SkillService {
         paste_target_window_id: Option<i64>,
     ) {
         if skill.executor.executor_type == SkillExecutorType::LocalTransform {
-            self.emit_failure(
-                &run_id,
-                &skill.id,
-                "暂不支持本地转换类型 Skill (local_transform)。",
-            );
+            self.run_local_transform_task(run_id, skill, inputs, paste_target_window_id)
+                .await;
             return;
         }
 
@@ -510,6 +504,150 @@ impl SkillService {
             paste_target_window_id,
             error: None,
         });
+    }
+
+    async fn run_local_transform_task(
+        &self,
+        run_id: String,
+        skill: SkillManifest,
+        inputs: Vec<ShelfItem>,
+        paste_target_window_id: Option<i64>,
+    ) {
+        let service = self.clone();
+        let skill_clone = skill.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            service.execute_local_transform(&skill_clone, &inputs)
+        })
+        .await;
+
+        match res {
+            Ok(Ok((output_text, output_files))) => {
+                self.events.emit_skill_progress(SkillExecutionResult {
+                    run_id,
+                    skill_id: skill.id,
+                    status: SkillExecutionStatus::Completed,
+                    stream_chunk: None,
+                    output_text: Some(output_text),
+                    output_files,
+                    paste_target_window_id,
+                    error: None,
+                });
+            }
+            Ok(Err(err)) => {
+                self.emit_failure(&run_id, &skill.id, &err);
+            }
+            Err(err) => {
+                self.emit_failure(&run_id, &skill.id, &format!("本地转换任务异常: {err}"));
+            }
+        }
+    }
+
+    fn execute_local_transform(
+        &self,
+        skill: &SkillManifest,
+        inputs: &[ShelfItem],
+    ) -> Result<(String, Option<Vec<ShelfItem>>), String> {
+        match skill.executor.transform_id.as_deref() {
+            Some("csv_summary") => run_csv_summary(inputs).map(|txt| (txt, None)),
+            Some("json_format") => run_json_format(inputs).map(|txt| (txt, None)),
+            Some("image_strip_exif") => self.run_image_strip_exif(inputs),
+            Some("text_clean") => run_text_clean(inputs).map(|txt| (txt, None)),
+            Some(other) => Err(format!("暂不支持本地转换类型 Skill (transform_id={other})")),
+            None => Err("本地转换类型 Skill 缺少 transform_id 配置".to_string()),
+        }
+    }
+
+    fn run_image_strip_exif(
+        &self,
+        inputs: &[ShelfItem],
+    ) -> Result<(String, Option<Vec<ShelfItem>>), String> {
+        if inputs.is_empty() {
+            return Err("请先拖入至少一张 JPEG 或 PNG 图片。".to_string());
+        }
+
+        let cache_dir = self.storage.shelf_cache_dir();
+        let mut out_paths = Vec::new();
+        let mut summaries = Vec::new();
+
+        for item in inputs {
+            let Some(path_str) = &item.path else {
+                continue;
+            };
+            let path = Path::new(path_str);
+            if !path.is_file() {
+                continue;
+            }
+            let meta = std::fs::metadata(path)
+                .map_err(|e| format!("无法读取图片元数据 {}: {e}", path.display()))?;
+            if meta.len() > MAX_IMAGE_INPUT_BYTES {
+                return Err(format!(
+                    "图片 {} 超过 12MB 限制，无法处理。",
+                    item.name
+                ));
+            }
+
+            let bytes = std::fs::read(path)
+                .map_err(|e| format!("读取图片文件失败 {}: {e}", path.display()))?;
+            let (cleaned, stripped_count, ext) = if bytes.starts_with(&[0xFF, 0xD8]) {
+                let (out, count) = strip_jpeg_metadata(&bytes)?;
+                (out, count, "jpg")
+            } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+                let (out, count) = strip_png_metadata(&bytes)?;
+                (out, count, "png")
+            } else {
+                return Err(format!(
+                    "暂不支持该图片格式（仅支持 JPEG / PNG）: {}",
+                    item.name
+                ));
+            };
+
+            let raw_stem = Path::new(&item.name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("image");
+            let safe_stem: String = raw_stem
+                .chars()
+                .map(|c| {
+                    if c.is_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let safe_stem = if safe_stem.is_empty() {
+                "image"
+            } else {
+                safe_stem.as_str()
+            };
+            let out_name = format!("{safe_stem}_clean.{ext}");
+            let out_path = cache_dir.join(&out_name);
+            std::fs::write(&out_path, &cleaned)
+                .map_err(|e| format!("写入脱敏图片失败 {}: {e}", out_path.display()))?;
+
+            let removed_bytes = bytes.len().saturating_sub(cleaned.len());
+            summaries.push(format!(
+                "- **{}** → `{}`（移除 {} 个元数据段，减小 {} bytes，原 {} bytes → 现 {} bytes）",
+                item.name,
+                out_name,
+                stripped_count,
+                removed_bytes,
+                bytes.len(),
+                cleaned.len()
+            ));
+            out_paths.push(out_path.to_string_lossy().to_string());
+        }
+
+        if out_paths.is_empty() {
+            return Err("未找到可读的 JPEG 或 PNG 图片文件。".to_string());
+        }
+
+        let added_items = self.shelf.add_items(Some(out_paths), None)?;
+        let report = format!(
+            "### ✅ 图片 EXIF/元数据隐私剥离完成\n\n已无损移除 EXIF、GPS 定位、相机参数与文本元数据，并将安全副本加入 AirShelf：\n\n{}",
+            summaries.join("\n")
+        );
+        Ok((report, Some(added_items)))
     }
 
     /// Materializes `file_shelf` Skill output as a real markdown artifact. Any filesystem /
@@ -925,6 +1063,122 @@ pub fn builtin_skills() -> Vec<SkillManifest> {
             shareable: Some(true),
             builtin: Some(true),
         },
+        SkillManifest {
+            schema: Some(SKILL_SCHEMA_URI.to_string()),
+            id: "builtin.local.csv-summary".to_string(),
+            version: "1.0.0".to_string(),
+            name: "CSV 本地速览".to_string(),
+            icon: "table".to_string(),
+            description: "零 Key 本地解析 CSV / TSV 表格，统计行列数与数值列最值/均值并生成 Markdown 概览".to_string(),
+            accept_mime: vec![
+                "text/csv".to_string(),
+                "text/tab-separated-values".to_string(),
+                "text/*".to_string(),
+            ],
+            executor: SkillExecutor {
+                executor_type: SkillExecutorType::LocalTransform,
+                model_tier: None,
+                model_override: None,
+                system_prompt: None,
+                user_prompt_template: None,
+                transform_id: Some("csv_summary".to_string()),
+                temperature: None,
+            },
+            output: SkillOutputConfig {
+                mode: SkillOutputMode::TextCard,
+                auto_copy: Some(false),
+                allow_paste_back: Some(true),
+            },
+            author: Some("IslandAI".to_string()),
+            shareable: Some(true),
+            builtin: Some(true),
+        },
+        SkillManifest {
+            schema: Some(SKILL_SCHEMA_URI.to_string()),
+            id: "builtin.local.json-pretty".to_string(),
+            version: "1.0.0".to_string(),
+            name: "JSON 格式化校验".to_string(),
+            icon: "braces".to_string(),
+            description: "零 Key 本地校验 JSON 语法、统计键数/长度并输出格式化结果".to_string(),
+            accept_mime: vec![
+                "application/json".to_string(),
+                "text/plain".to_string(),
+                "text/*".to_string(),
+            ],
+            executor: SkillExecutor {
+                executor_type: SkillExecutorType::LocalTransform,
+                model_tier: None,
+                model_override: None,
+                system_prompt: None,
+                user_prompt_template: None,
+                transform_id: Some("json_format".to_string()),
+                temperature: None,
+            },
+            output: SkillOutputConfig {
+                mode: SkillOutputMode::TextCard,
+                auto_copy: Some(true),
+                allow_paste_back: Some(true),
+            },
+            author: Some("IslandAI".to_string()),
+            shareable: Some(true),
+            builtin: Some(true),
+        },
+        SkillManifest {
+            schema: Some(SKILL_SCHEMA_URI.to_string()),
+            id: "builtin.local.strip-exif".to_string(),
+            version: "1.0.0".to_string(),
+            name: "图片去 EXIF 隐私".to_string(),
+            icon: "shield-check".to_string(),
+            description: "纯本地无损剥离 JPEG/PNG 中的 EXIF、GPS 定位与文本元数据，生成安全副本放入 AirShelf".to_string(),
+            accept_mime: vec![
+                "image/jpeg".to_string(),
+                "image/png".to_string(),
+                "image/*".to_string(),
+            ],
+            executor: SkillExecutor {
+                executor_type: SkillExecutorType::LocalTransform,
+                model_tier: None,
+                model_override: None,
+                system_prompt: None,
+                user_prompt_template: None,
+                transform_id: Some("image_strip_exif".to_string()),
+                temperature: None,
+            },
+            output: SkillOutputConfig {
+                mode: SkillOutputMode::FileShelf,
+                auto_copy: Some(false),
+                allow_paste_back: Some(false),
+            },
+            author: Some("IslandAI".to_string()),
+            shareable: Some(true),
+            builtin: Some(true),
+        },
+        SkillManifest {
+            schema: Some(SKILL_SCHEMA_URI.to_string()),
+            id: "builtin.local.text-clean".to_string(),
+            version: "1.0.0".to_string(),
+            name: "文本去重清洗".to_string(),
+            icon: "eraser".to_string(),
+            description: "零 Key 本地去除每行尾随空白、折叠多余空行并按原顺序去重非空行".to_string(),
+            accept_mime: vec!["text/plain".to_string(), "text/*".to_string()],
+            executor: SkillExecutor {
+                executor_type: SkillExecutorType::LocalTransform,
+                model_tier: None,
+                model_override: None,
+                system_prompt: None,
+                user_prompt_template: None,
+                transform_id: Some("text_clean".to_string()),
+                temperature: None,
+            },
+            output: SkillOutputConfig {
+                mode: SkillOutputMode::TextCard,
+                auto_copy: Some(true),
+                allow_paste_back: Some(true),
+            },
+            author: Some("IslandAI".to_string()),
+            shareable: Some(true),
+            builtin: Some(true),
+        },
     ]
 }
 
@@ -1179,6 +1433,325 @@ pub(crate) fn extract_non_stream_text(json: &Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+const MAX_LOCAL_TEXT_INPUT_BYTES: usize = 2 * 1024 * 1024;
+
+fn read_local_text_inputs(inputs: &[ShelfItem]) -> Result<String, String> {
+    if inputs.is_empty() {
+        return Err("未收到可处理的输入内容。".to_string());
+    }
+    let mut parts = Vec::new();
+    for item in inputs {
+        if let Some(path_str) = &item.path {
+            let path = Path::new(path_str);
+            if path.is_file() {
+                let file = std::fs::File::open(path)
+                    .map_err(|e| format!("无法读取文件 {}: {e}", path.display()))?;
+                let mut buf = Vec::with_capacity(8192);
+                file.take(MAX_LOCAL_TEXT_INPUT_BYTES as u64)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| format!("读取文件失败 {}: {e}", path.display()))?;
+                let content = String::from_utf8_lossy(&buf).into_owned();
+                if !content.is_empty() {
+                    parts.push(content);
+                }
+                continue;
+            }
+        }
+        if let Some(preview) = &item.preview_text {
+            if !preview.is_empty() {
+                parts.push(preview.clone());
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err("未提取到可处理的文本内容。".to_string());
+    }
+    Ok(parts.join("\n"))
+}
+
+fn parse_delimited_line(line: &str, delimiter: char) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            if in_quotes && chars.peek() == Some(&'"') {
+                current.push('"');
+                chars.next();
+            } else {
+                in_quotes = !in_quotes;
+            }
+        } else if ch == delimiter && !in_quotes {
+            fields.push(current.trim().to_string());
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    fields.push(current.trim().to_string());
+    fields
+}
+
+fn run_csv_summary(inputs: &[ShelfItem]) -> Result<String, String> {
+    let raw = read_local_text_inputs(inputs)?;
+    let lines: Vec<&str> = raw
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if lines.is_empty() {
+        return Err("CSV/TSV 内容为空，无法生成统计概览。".to_string());
+    }
+
+    let is_tsv_mime = inputs.iter().any(|i| {
+        i.mime_type == "text/tab-separated-values"
+            || i.path
+                .as_deref()
+                .is_some_and(|p| p.to_ascii_lowercase().ends_with(".tsv"))
+    });
+    let delimiter = if is_tsv_mime || (lines[0].contains('\t') && !lines[0].contains(',')) {
+        '\t'
+    } else {
+        ','
+    };
+
+    let headers = parse_delimited_line(lines[0], delimiter);
+    let col_count = headers.len();
+    let data_rows: Vec<Vec<String>> = lines[1..]
+        .iter()
+        .map(|l| parse_delimited_line(l, delimiter))
+        .collect();
+    let row_count = data_rows.len();
+
+    let mut numeric_stats = Vec::new();
+    for (col_idx, header) in headers.iter().enumerate() {
+        let mut count = 0usize;
+        let mut sum = 0.0_f64;
+        let mut min = f64::INFINITY;
+        let mut max = f64::NEG_INFINITY;
+
+        for row in &data_rows {
+            if let Some(cell) = row.get(col_idx) {
+                let trimmed = cell.trim();
+                if let Ok(val) = trimmed.parse::<f64>() {
+                    if val.is_finite() {
+                        count += 1;
+                        sum += val;
+                        if val < min {
+                            min = val;
+                        }
+                        if val > max {
+                            max = val;
+                        }
+                    }
+                }
+            }
+        }
+
+        if count > 0 {
+            let avg = sum / count as f64;
+            let col_name = if header.is_empty() {
+                format!("列 {}", col_idx + 1)
+            } else {
+                header.replace('|', "\\|")
+            };
+            numeric_stats.push(format!(
+                "| {col_name} | {count} | {min:.2} | {max:.2} | {avg:.2} | {sum:.2} |"
+            ));
+        }
+    }
+
+    let mut out = format!(
+        "### 📊 CSV / TSV 本地速览\n\n- **数据行数**: {row_count} 行（不含表头）\n- **总列数**: {col_count} 列\n- **列名**: {}\n",
+        headers.join("、")
+    );
+
+    if numeric_stats.is_empty() {
+        out.push_str("\n> 未检测到可统计的数值列。");
+    } else {
+        out.push_str("\n| 列名 | 有效样本 | 最小值 | 最大值 | 平均值 | 总和 |\n| --- | ---: | ---: | ---: | ---: | ---: |\n");
+        out.push_str(&numeric_stats.join("\n"));
+    }
+
+    Ok(out)
+}
+
+fn run_json_format(inputs: &[ShelfItem]) -> Result<String, String> {
+    let raw = read_local_text_inputs(inputs)?;
+    let parsed: Value = serde_json::from_str(raw.trim())
+        .map_err(|e| format!("JSON 语法校验失败: {e}"))?;
+
+    let stats = match &parsed {
+        Value::Object(map) => format!("类型: Object | 顶层键数量: {}", map.len()),
+        Value::Array(arr) => format!("类型: Array | 元素数量: {}", arr.len()),
+        Value::String(_) => "类型: String".to_string(),
+        Value::Number(_) => "类型: Number".to_string(),
+        Value::Bool(_) => "类型: Boolean".to_string(),
+        Value::Null => "类型: Null".to_string(),
+    };
+
+    let pretty = serde_json::to_string_pretty(&parsed)
+        .map_err(|e| format!("JSON 格式化失败: {e}"))?;
+    Ok(format!("✅ JSON 校验通过（{stats}）\n\n```json\n{pretty}\n```"))
+}
+
+fn strip_jpeg_metadata(bytes: &[u8]) -> Result<(Vec<u8>, usize), String> {
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return Err("无效的 JPEG 文件头。".to_string());
+    }
+
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&[0xFF, 0xD8]);
+    let mut pos = 2usize;
+    let mut stripped_count = 0usize;
+
+    while pos < bytes.len() {
+        while pos < bytes.len() && bytes[pos] != 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+        while pos < bytes.len() && bytes[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            break;
+        }
+
+        let marker = bytes[pos];
+        pos += 1;
+
+        // EOI
+        if marker == 0xD9 {
+            out.extend_from_slice(&[0xFF, 0xD9]);
+            break;
+        }
+
+        // SOS: copy entropy-coded scan payload through EOI verbatim
+        if marker == 0xDA {
+            out.extend_from_slice(&[0xFF, 0xDA]);
+            out.extend_from_slice(&bytes[pos..]);
+            break;
+        }
+
+        // Standalone markers without length field (RST0..RST7, TEM, SOI)
+        if marker == 0x00 || marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+            out.extend_from_slice(&[0xFF, marker]);
+            continue;
+        }
+
+        if pos + 2 > bytes.len() {
+            return Err("JPEG 段长度越界，文件可能已损坏。".to_string());
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        if seg_len < 2 || pos + seg_len > bytes.len() {
+            return Err("JPEG 段长度无效，文件可能已损坏。".to_string());
+        }
+
+        // Strip APP1..APP15 (0xE1..=0xEF) and COM (0xFE); keep APP0 (0xE0) and image tables
+        if (0xE1..=0xEF).contains(&marker) || marker == 0xFE {
+            stripped_count += 1;
+        } else {
+            out.extend_from_slice(&[0xFF, marker]);
+            out.extend_from_slice(&bytes[pos..pos + seg_len]);
+        }
+
+        pos += seg_len;
+    }
+
+    Ok((out, stripped_count))
+}
+
+fn strip_png_metadata(bytes: &[u8]) -> Result<(Vec<u8>, usize), String> {
+    const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if !bytes.starts_with(&PNG_SIG) {
+        return Err("无效的 PNG 文件头。".to_string());
+    }
+
+    let mut out = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&PNG_SIG);
+    let mut pos = 8usize;
+    let mut stripped_count = 0usize;
+
+    while pos < bytes.len() {
+        if pos + 12 > bytes.len() {
+            return Err("PNG Chunk 头部越界，文件可能已损坏。".to_string());
+        }
+        let data_len = u32::from_be_bytes([
+            bytes[pos],
+            bytes[pos + 1],
+            bytes[pos + 2],
+            bytes[pos + 3],
+        ]) as usize;
+        let chunk_type = &bytes[pos + 4..pos + 8];
+        let total_len = 12usize
+            .checked_add(data_len)
+            .ok_or_else(|| "PNG Chunk 长度溢出。".to_string())?;
+        if pos + total_len > bytes.len() {
+            return Err("PNG Chunk 数据越界，文件可能已损坏。".to_string());
+        }
+
+        let is_metadata = matches!(
+            chunk_type,
+            b"tEXt" | b"zTXt" | b"iTXt" | b"eXIf" | b"tIME"
+        );
+        if is_metadata {
+            stripped_count += 1;
+        } else {
+            out.extend_from_slice(&bytes[pos..pos + total_len]);
+        }
+
+        pos += total_len;
+        if chunk_type == b"IEND" {
+            break;
+        }
+    }
+
+    Ok((out, stripped_count))
+}
+
+fn run_text_clean(inputs: &[ShelfItem]) -> Result<String, String> {
+    let raw = read_local_text_inputs(inputs)?;
+    let raw_lines: Vec<&str> = raw.lines().collect();
+    let original_count = raw_lines.len();
+
+    let mut seen = HashSet::new();
+    let mut cleaned_lines: Vec<String> = Vec::with_capacity(raw_lines.len());
+    let mut prev_blank = false;
+    let mut duplicate_count = 0usize;
+
+    for line in raw_lines {
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
+            if !prev_blank && !cleaned_lines.is_empty() {
+                cleaned_lines.push(String::new());
+                prev_blank = true;
+            }
+            continue;
+        }
+        prev_blank = false;
+        if seen.insert(trimmed.to_string()) {
+            cleaned_lines.push(trimmed.to_string());
+        } else {
+            duplicate_count += 1;
+        }
+    }
+
+    while cleaned_lines.last().is_some_and(|l| l.is_empty()) {
+        cleaned_lines.pop();
+    }
+
+    let cleaned_count = cleaned_lines.len();
+    let removed_total = original_count.saturating_sub(cleaned_count);
+    Ok(format!(
+        "🧹 文本清洗完成：原 {original_count} 行 → 现 {cleaned_count} 行（去重 {duplicate_count} 行，精简 {removed_total} 行）\n\n{}",
+        cleaned_lines.join("\n")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1187,7 +1760,7 @@ mod tests {
     #[test]
     fn builtin_skills_manifest_valid_and_complete() {
         let skills = builtin_skills();
-        assert_eq!(skills.len(), 7);
+        assert_eq!(skills.len(), 11);
         let ids: Vec<&str> = skills.iter().map(|s| s.id.as_str()).collect();
         assert!(ids.contains(&"builtin.image.luxury-prompt"));
         assert!(ids.contains(&"builtin.image.ocr"));
@@ -1196,13 +1769,21 @@ mod tests {
         assert!(ids.contains(&"builtin.text.translate"));
         assert!(ids.contains(&"builtin.text.todos"));
         assert!(ids.contains(&"builtin.work.report"));
+        assert!(ids.contains(&"builtin.local.csv-summary"));
+        assert!(ids.contains(&"builtin.local.json-pretty"));
+        assert!(ids.contains(&"builtin.local.strip-exif"));
+        assert!(ids.contains(&"builtin.local.text-clean"));
 
         for skill in &skills {
             assert!(!skill.name.is_empty());
             assert!(!skill.icon.is_empty());
             assert!(!skill.accept_mime.is_empty());
             assert_eq!(skill.version, "1.0.0");
-            assert!(skill.executor.user_prompt_template.is_some());
+            if skill.executor.executor_type == SkillExecutorType::LocalTransform {
+                assert!(skill.executor.transform_id.is_some());
+            } else {
+                assert!(skill.executor.user_prompt_template.is_some());
+            }
         }
     }
 
@@ -1326,9 +1907,9 @@ mod tests {
 
         let local_skill = SkillManifest {
             schema: None,
-            id: "custom.local.compress".to_string(),
+            id: "custom.local.unknown".to_string(),
             version: "1.0.0".to_string(),
-            name: "Compress".to_string(),
+            name: "UnknownTransform".to_string(),
             icon: "minimize".to_string(),
             description: "Local transform".to_string(),
             accept_mime: vec!["image/*".to_string()],
@@ -1338,7 +1919,7 @@ mod tests {
                 model_override: None,
                 system_prompt: None,
                 user_prompt_template: None,
-                transform_id: Some("image_compress".to_string()),
+                transform_id: Some("unknown_transform_xyz".to_string()),
                 temperature: None,
             },
             output: SkillOutputConfig {
@@ -1353,8 +1934,168 @@ mod tests {
         storage.upsert_custom_skill(&local_skill).unwrap();
 
         let service = SkillService::new(storage, events);
-        let res = service.execute("custom.local.compress".to_string(), vec![], None);
+        let res = service.execute_local_transform(&local_skill, &[]);
         assert!(res.is_err());
+        assert!(res.unwrap_err().contains("unknown_transform_xyz"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_csv_summary_computes_stats() {
+        let item = ShelfItem {
+            id: "csv-1".to_string(),
+            kind: ShelfItemKind::Text,
+            name: "sales.csv".to_string(),
+            path: None,
+            preview_text: Some("name,score,city\nAlice,90,BJ\nBob,80,SH\nCarol,100,GZ".to_string()),
+            thumb_base64: None,
+            mime_type: "text/csv".to_string(),
+            size_bytes: 48,
+            created_at: now_millis(),
+            missing: None,
+        };
+        let out = run_csv_summary(&[item]).expect("csv summary should succeed");
+        assert!(out.contains("3 行"));
+        assert!(out.contains("3 列"));
+        assert!(out.contains("80.00"));
+        assert!(out.contains("100.00"));
+        assert!(out.contains("90.00"));
+        assert!(out.contains("270.00"));
+    }
+
+    #[test]
+    fn local_json_format_validates_and_formats() {
+        let valid_item = ShelfItem {
+            id: "json-1".to_string(),
+            kind: ShelfItemKind::Text,
+            name: "data.json".to_string(),
+            path: None,
+            preview_text: Some(r#"{"b":2,"a":1}"#.to_string()),
+            thumb_base64: None,
+            mime_type: "application/json".to_string(),
+            size_bytes: 13,
+            created_at: now_millis(),
+            missing: None,
+        };
+        let out = run_json_format(&[valid_item]).expect("valid json should succeed");
+        assert!(out.contains("Object"));
+        assert!(out.contains("2"));
+        assert!(out.contains("\"a\": 1"));
+
+        let invalid_item = ShelfItem {
+            id: "json-2".to_string(),
+            kind: ShelfItemKind::Text,
+            name: "bad.json".to_string(),
+            path: None,
+            preview_text: Some("{bad json".to_string()),
+            thumb_base64: None,
+            mime_type: "application/json".to_string(),
+            size_bytes: 9,
+            created_at: now_millis(),
+            missing: None,
+        };
+        let err = run_json_format(&[invalid_item]).expect_err("invalid json must fail");
+        assert!(err.contains("JSON 语法校验失败"));
+    }
+
+    #[test]
+    fn local_text_clean_deduplicates_and_trims() {
+        let item = ShelfItem {
+            id: "txt-1".to_string(),
+            kind: ShelfItemKind::Text,
+            name: "notes.txt".to_string(),
+            path: None,
+            preview_text: Some("alpha   \n\n\nbeta\nalpha\ngamma\t\n\n".to_string()),
+            thumb_base64: None,
+            mime_type: "text/plain".to_string(),
+            size_bytes: 30,
+            created_at: now_millis(),
+            missing: None,
+        };
+        let out = run_text_clean(&[item]).expect("text clean should succeed");
+        assert!(out.contains("去重 1 行"));
+        assert!(out.contains("alpha\n\nbeta\ngamma"));
+    }
+
+    #[test]
+    fn local_image_strip_exif_cleans_jpeg_and_png() {
+        let dir = std::env::temp_dir().join(format!("island_skill_exif_{}", Uuid::new_v4()));
+        let storage = Storage::open_in_memory(dir.clone()).unwrap();
+        let (events, _log) = EventBus::memory();
+        let service = SkillService::new(storage.clone(), events);
+
+        // Synthetic JPEG: SOI + APP0 (keep) + APP1 EXIF (strip) + COM (strip) + SOS + payload + EOI
+        let mut jpeg = vec![0xFF, 0xD8];
+        jpeg.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x04, b'J', b'F']);
+        jpeg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x06, b'E', b'x', b'i', b'f']);
+        jpeg.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x04, b'h', b'i']);
+        jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0x12, 0x34, 0xFF, 0xD9]);
+        let jpeg_path = dir.join("photo.jpg");
+        std::fs::write(&jpeg_path, &jpeg).unwrap();
+
+        // Synthetic PNG: SIG + IHDR (keep) + eXIf (strip) + tEXt (strip) + IDAT (keep) + IEND (keep)
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let push_chunk = |buf: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]| {
+            buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            buf.extend_from_slice(tag);
+            buf.extend_from_slice(data);
+            buf.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // dummy CRC
+        };
+        push_chunk(&mut png, b"IHDR", &[1, 2, 3, 4]);
+        push_chunk(&mut png, b"eXIf", b"GPSDATA");
+        push_chunk(&mut png, b"tEXt", b"Software\0Camera");
+        push_chunk(&mut png, b"IDAT", &[9, 8, 7]);
+        push_chunk(&mut png, b"IEND", &[]);
+        let png_path = dir.join("shot.png");
+        std::fs::write(&png_path, &png).unwrap();
+
+        let items = vec![
+            ShelfItem {
+                id: "img-jpg".to_string(),
+                kind: ShelfItemKind::Image,
+                name: "photo.jpg".to_string(),
+                path: Some(jpeg_path.to_string_lossy().to_string()),
+                preview_text: None,
+                thumb_base64: None,
+                mime_type: "image/jpeg".to_string(),
+                size_bytes: jpeg.len() as u64,
+                created_at: now_millis(),
+                missing: None,
+            },
+            ShelfItem {
+                id: "img-png".to_string(),
+                kind: ShelfItemKind::Image,
+                name: "shot.png".to_string(),
+                path: Some(png_path.to_string_lossy().to_string()),
+                preview_text: None,
+                thumb_base64: None,
+                mime_type: "image/png".to_string(),
+                size_bytes: png.len() as u64,
+                created_at: now_millis(),
+                missing: None,
+            },
+        ];
+
+        let (summary, output_files) = service
+            .run_image_strip_exif(&items)
+            .expect("strip exif should succeed");
+        assert!(summary.contains("移除 2 个元数据段"));
+        let files = output_files.expect("output_files must be present");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "photo_clean.jpg");
+        assert_eq!(files[1].name, "shot_clean.png");
+
+        let clean_jpg = std::fs::read(files[0].path.as_deref().unwrap()).unwrap();
+        assert!(!clean_jpg.windows(4).any(|w| w == b"Exif"));
+        assert!(clean_jpg.starts_with(&[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(clean_jpg.ends_with(&[0xFF, 0xD9]));
+
+        let clean_png = std::fs::read(files[1].path.as_deref().unwrap()).unwrap();
+        assert!(!clean_png.windows(4).any(|w| w == b"eXIf" || w == b"tEXt"));
+        assert!(clean_png.windows(4).any(|w| w == b"IHDR"));
+        assert!(clean_png.windows(4).any(|w| w == b"IDAT"));
+        assert!(clean_png.windows(4).any(|w| w == b"IEND"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

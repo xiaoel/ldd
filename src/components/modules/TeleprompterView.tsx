@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent } from 'react';
 import {
   Check,
   ClipboardPaste,
@@ -6,6 +6,7 @@ import {
   FileDown,
   FileText,
   GripVertical,
+  Headphones,
   Loader2,
   Mic,
   MicOff,
@@ -20,13 +21,17 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Square,
   X,
+  Zap,
 } from 'lucide-react';
 import { useTeleprompterStore } from '@/stores/teleprompter-store';
+import { useMeetingStore } from '@/stores/meeting-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useShelfStore } from '@/stores/shelf-store';
 import { useIslandStore } from '@/stores/island-store';
 import { copyToClipboard, formatBytes, readFromClipboard } from '@/lib/format';
+import { advanceScriptCursor, extractRecentQuestion, tokenizeScript } from '@/lib/script-aligner';
 import { openSettingsWindow } from '@/lib/tauri-bridge';
 
 interface ScriptTemplate {
@@ -72,11 +77,54 @@ const SCRIPT_TEMPLATES: ScriptTemplate[] = [
 const VOICE_RMS_THRESHOLD = 0.022;
 const VOICE_HOLD_MS = 650;
 
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: SpeechRecognitionResultLike;
+  };
+}
+
+interface SpeechRecognitionInstanceLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: (() => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionCtor = new () => SpeechRecognitionInstanceLike;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
 export function TeleprompterView() {
   const mode = useTeleprompterStore((s) => s.mode);
   const captureProtected = useTeleprompterStore((s) => s.captureProtected);
   const isScrolling = useTeleprompterStore((s) => s.isScrolling);
   const voiceFollowEnabled = useTeleprompterStore((s) => s.voiceFollowEnabled);
+  const activeSpeakableIndex = useTeleprompterStore((s) => s.activeSpeakableIndex);
+  const speechFollowStatus = useTeleprompterStore((s) => s.speechFollowStatus);
   const script = useTeleprompterStore((s) => s.script);
   const contextNotes = useTeleprompterStore((s) => s.contextNotes);
   const isEditingScript = useTeleprompterStore((s) => s.isEditingScript);
@@ -85,11 +133,19 @@ export function TeleprompterView() {
   const setMode = useTeleprompterStore((s) => s.setMode);
   const setIsScrolling = useTeleprompterStore((s) => s.setIsScrolling);
   const setVoiceFollowEnabled = useTeleprompterStore((s) => s.setVoiceFollowEnabled);
+  const setActiveSpeakableIndex = useTeleprompterStore((s) => s.setActiveSpeakableIndex);
+  const setSpeechFollowStatus = useTeleprompterStore((s) => s.setSpeechFollowStatus);
+  const setLastCapturedQuestion = useTeleprompterStore((s) => s.setLastCapturedQuestion);
+  const resetVoiceCursor = useTeleprompterStore((s) => s.resetVoiceCursor);
   const setEditingScript = useTeleprompterStore((s) => s.setEditingScript);
   const saveScript = useTeleprompterStore((s) => s.saveScript);
   const closeTeleprompter = useTeleprompterStore((s) => s.closeTeleprompter);
   const toggleCaptureProtection = useTeleprompterStore((s) => s.toggleCaptureProtection);
   const runAiAssist = useTeleprompterStore((s) => s.runAiAssist);
+
+  const recorder = useMeetingStore((s) => s.recorder);
+  const startMeetingRecording = useMeetingStore((s) => s.startRecording);
+  const stopMeetingRecording = useMeetingStore((s) => s.stopRecording);
 
   const tpSettings = useSettingsStore((s) => s.settings.teleprompter);
   const updateSettings = useSettingsStore((s) => s.updateSettings);
@@ -101,10 +157,31 @@ export function TeleprompterView() {
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const voiceHintTimerRef = useRef<number | null>(null);
   const copiedTimerRef = useRef<number | null>(null);
+  const cursorRef = useRef(activeSpeakableIndex);
+  const tokenRefs = useRef<Map<number, HTMLSpanElement>>(new Map());
+  const speechActiveRef = useRef(false);
   const [isHoverPaused, setIsHoverPaused] = useState(false);
   const [voiceActive, setVoiceActive] = useState(false);
   const [voiceHint, setVoiceHint] = useState<string | null>(null);
   const [localSpeed, setLocalSpeed] = useState(tpSettings.scrollSpeed || 1);
+  const [startingStealthListen, setStartingStealthListen] = useState(false);
+
+  const { tokens, speakableIndexByTokenIndex } = useMemo(() => {
+    const nextTokens = tokenizeScript(script);
+    const map = new Map<number, number>();
+    let speakableIdx = 0;
+    for (const token of nextTokens) {
+      if (token.isSpeakable) {
+        map.set(token.index, speakableIdx);
+        speakableIdx += 1;
+      }
+    }
+    return { tokens: nextTokens, speakableIndexByTokenIndex: map };
+  }, [script]);
+
+  useEffect(() => {
+    cursorRef.current = activeSpeakableIndex;
+  }, [activeSpeakableIndex]);
 
   // Script editor drafts
   const [draftScript, setDraftScript] = useState(script);
@@ -213,9 +290,10 @@ export function TeleprompterView() {
         rafId = window.requestAnimationFrame(sample);
       } catch {
         releaseAudio();
-        if (!cancelled) {
+        if (!cancelled && !speechActiveRef.current) {
           setVoiceFollowEnabled(false);
           setVoiceActive(false);
+          setSpeechFollowStatus('idle');
           setVoiceHint('未获取到麦克风权限，已回退匀速滚动');
           if (voiceHintTimerRef.current !== null) {
             window.clearTimeout(voiceHintTimerRef.current);
@@ -235,11 +313,135 @@ export function TeleprompterView() {
       releaseAudio();
       setVoiceActive(false);
     };
-  }, [voiceFollowEnabled, mode, isEditingScript, setVoiceFollowEnabled]);
+  }, [voiceFollowEnabled, mode, isEditingScript, setVoiceFollowEnabled, setSpeechFollowStatus]);
+
+  // Word-level Web Speech API follow alongside RMS detector (graceful fallback to rms_fallback)
+  useEffect(() => {
+    if (!voiceFollowEnabled || mode !== 'script' || isEditingScript) {
+      speechActiveRef.current = false;
+      setSpeechFollowStatus('idle');
+      return;
+    }
+
+    const SpeechRecognitionCtor = getSpeechRecognitionCtor();
+    if (!SpeechRecognitionCtor) {
+      speechActiveRef.current = false;
+      setSpeechFollowStatus('rms_fallback');
+      return;
+    }
+
+    let cancelled = false;
+    let recognition: SpeechRecognitionInstanceLike | null = null;
+    let restartTimer: number | null = null;
+    let fallbackToRms = false;
+
+    const startRecognition = () => {
+      if (cancelled || fallbackToRms) return;
+      try {
+        const rec = new SpeechRecognitionCtor();
+        recognition = rec;
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = 'zh-CN';
+
+        rec.onstart = () => {
+          if (cancelled) return;
+          speechActiveRef.current = true;
+          setSpeechFollowStatus('listening_speech');
+        };
+
+        rec.onresult = (event) => {
+          if (cancelled) return;
+          const total = event.results.length;
+          if (total === 0) return;
+          const startIdx = Math.max(0, total - 4);
+          let latestText = '';
+          for (let i = startIdx; i < total; i += 1) {
+            const alt = event.results[i]?.[0];
+            if (alt?.transcript) {
+              latestText += ` ${alt.transcript}`;
+            }
+          }
+          if (!latestText.trim()) return;
+          const nextPos = advanceScriptCursor(tokens, cursorRef.current, latestText);
+          if (nextPos !== cursorRef.current) {
+            cursorRef.current = nextPos;
+            setActiveSpeakableIndex(nextPos);
+          }
+          setVoiceActive(true);
+        };
+
+        rec.onerror = () => {
+          if (cancelled) return;
+          fallbackToRms = true;
+          speechActiveRef.current = false;
+          setSpeechFollowStatus('rms_fallback');
+        };
+
+        rec.onend = () => {
+          if (cancelled || fallbackToRms) return;
+          restartTimer = window.setTimeout(() => {
+            restartTimer = null;
+            startRecognition();
+          }, 250);
+        };
+
+        rec.start();
+      } catch {
+        fallbackToRms = true;
+        speechActiveRef.current = false;
+        if (!cancelled) {
+          setSpeechFollowStatus('rms_fallback');
+        }
+      }
+    };
+
+    startRecognition();
+
+    return () => {
+      cancelled = true;
+      speechActiveRef.current = false;
+      if (restartTimer !== null) {
+        window.clearTimeout(restartTimer);
+        restartTimer = null;
+      }
+      try {
+        recognition?.stop();
+      } catch {
+        // Ignore stop errors
+      }
+      recognition = null;
+    };
+  }, [
+    voiceFollowEnabled,
+    mode,
+    isEditingScript,
+    tokens,
+    setActiveSpeakableIndex,
+    setSpeechFollowStatus,
+  ]);
+
+  // Smoothly keep the active speakable token centered in the teleprompter viewport
+  useEffect(() => {
+    if (mode !== 'script' || isEditingScript || activeSpeakableIndex < 0) {
+      return;
+    }
+    tokenRefs.current.get(activeSpeakableIndex)?.scrollIntoView({
+      block: 'center',
+      behavior: 'smooth',
+    });
+  }, [activeSpeakableIndex, mode, isEditingScript]);
 
   // 60fps requestAnimationFrame smooth teleprompter scrolling (zero per-frame store writes)
   useEffect(() => {
     if (mode !== 'script' || isEditingScript || !isScrolling || isHoverPaused) {
+      return;
+    }
+    if (
+      voiceFollowEnabled &&
+      speechFollowStatus === 'listening_speech' &&
+      activeSpeakableIndex >= 0
+    ) {
       return;
     }
     if (voiceFollowEnabled && !voiceActive) {
@@ -279,6 +481,8 @@ export function TeleprompterView() {
     isScrolling,
     isHoverPaused,
     voiceFollowEnabled,
+    speechFollowStatus,
+    activeSpeakableIndex,
     voiceActive,
     localSpeed,
     setIsScrolling,
@@ -294,6 +498,43 @@ export function TeleprompterView() {
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
     }
+    resetVoiceCursor();
+  };
+
+  const handleStartStealthListen = async () => {
+    setStartingStealthListen(true);
+    try {
+      await startMeetingRecording({
+        title: '隐形听会实时助攻',
+        audioSource: 'system_only',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '无法开启隐形听会');
+      pushNotification({
+        id: `tp_stealth_err_${Date.now()}`,
+        title: `开启隐形听会失败：${msg}`,
+        tone: 'bad',
+        createdAt: Date.now(),
+      });
+    } finally {
+      setStartingStealthListen(false);
+    }
+  };
+
+  const handleCaptureAndAnswer = () => {
+    const question = extractRecentQuestion(recorder.liveTranscript);
+    if (!question) {
+      pushNotification({
+        id: `tp_capture_empty_${Date.now()}`,
+        title: '暂未捕获到对方提问，请稍候或手动输入',
+        tone: 'info',
+        createdAt: Date.now(),
+      });
+      return;
+    }
+    setLastCapturedQuestion(question);
+    setAssistPrompt(question);
+    void runAiAssist(question, 'answer_points');
   };
 
   const handleSaveDraft = async () => {
@@ -566,9 +807,11 @@ export function TeleprompterView() {
                 ? voiceHint
                 : isHoverPaused
                   ? '悬停已暂缓 · 移开继续'
-                  : voiceActive
-                    ? '人声跟读滚动中'
-                    : '等待说话自动续滚'}
+                  : speechFollowStatus === 'listening_speech'
+                    ? '词级语音跟读中'
+                    : voiceActive
+                      ? '人声跟读滚动中'
+                      : '等待说话自动续滚'}
             </div>
           )}
 
@@ -583,7 +826,44 @@ export function TeleprompterView() {
                 'linear-gradient(to bottom, transparent 0%, black 18%, black 82%, transparent 100%)',
             }}
           >
-            {script.trim() || '暂无提词稿，点击右上角铅笔图标编辑或套用示范模板。'}
+            {!script.trim()
+              ? '暂无提词稿，点击右上角铅笔图标编辑或套用示范模板。'
+              : tokens.map((token) => {
+                  if (!token.isSpeakable) {
+                    return <span key={token.index}>{token.text}</span>;
+                  }
+                  const speakableIdx = speakableIndexByTokenIndex.get(token.index) ?? -1;
+                  const isActive = activeSpeakableIndex >= 0 && speakableIdx === activeSpeakableIndex;
+                  const isPassed = activeSpeakableIndex >= 0 && speakableIdx < activeSpeakableIndex;
+                  return (
+                    <span
+                      key={token.index}
+                      ref={(el) => {
+                        if (speakableIdx < 0) return;
+                        if (el) {
+                          tokenRefs.current.set(speakableIdx, el);
+                        } else {
+                          tokenRefs.current.delete(speakableIdx);
+                        }
+                      }}
+                      onClick={() => {
+                        if (speakableIdx >= 0) {
+                          cursorRef.current = speakableIdx;
+                          setActiveSpeakableIndex(speakableIdx);
+                        }
+                      }}
+                      className={`cursor-pointer transition-colors duration-150 ${
+                        isActive
+                          ? 'rounded bg-emerald-500/18 px-0.5 text-emerald-300'
+                          : isPassed
+                            ? 'text-zinc-500 hover:text-zinc-300'
+                            : 'text-zinc-100 hover:text-emerald-200'
+                      }`}
+                    >
+                      {token.text}
+                    </span>
+                  );
+                })}
           </div>
         </div>
       )}
@@ -649,6 +929,74 @@ export function TeleprompterView() {
       {/* Mode 2: Real-Time Meeting / Interview AI Assist */}
       {mode === 'ai_assist' && (
         <div className="flex flex-1 flex-col gap-2 overflow-hidden p-3">
+          {/* Stealth Meeting AI Copilot Bar */}
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-2.5 py-1.5 ring-1 ring-white/[0.08]">
+            {!recorder.isRecording ? (
+              <>
+                <div className="flex min-w-0 items-center gap-2">
+                  <Headphones className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                  <span className="text-[11px] font-medium text-zinc-200">
+                    隐形听会副驾驶
+                  </span>
+                  <span className="truncate text-[10.5px] text-zinc-500">
+                    仅采集系统音频，随时抓听对方提问
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={startingStealthListen}
+                  onClick={() => void handleStartStealthListen()}
+                  className="flex shrink-0 cursor-pointer items-center gap-1 rounded-lg bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-200 ring-1 ring-sky-400/35 transition hover:bg-sky-500/30 disabled:opacity-50"
+                >
+                  {startingStealthListen ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Headphones className="h-3 w-3" />
+                  )}
+                  <span>开启隐形听会</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="relative flex h-2 w-2 shrink-0">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-400" />
+                  </span>
+                  <span className="shrink-0 text-[10.5px] font-medium text-emerald-300">
+                    隐形听会中
+                  </span>
+                  <span className="line-clamp-1 min-w-0 flex-1 text-[11px] text-zinc-300">
+                    {extractRecentQuestion(recorder.liveTranscript) ||
+                      '正在实时监听对方发言，等待提问...'}
+                  </span>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={assistState.status === 'running'}
+                    onClick={handleCaptureAndAnswer}
+                    title="抓取最近提问并立即生成 3 条回答要点"
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-500/22 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 ring-1 ring-emerald-400/40 transition hover:bg-emerald-500/32 disabled:opacity-40"
+                  >
+                    <Zap className="h-3 w-3" />
+                    <span>抓听秒答</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void stopMeetingRecording()}
+                    title="停止隐形听会"
+                    className="flex cursor-pointer items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-1 text-[10.5px] font-medium text-zinc-300 ring-1 ring-white/10 transition hover:bg-red-500/20 hover:text-red-200 hover:ring-red-400/30"
+                  >
+                    <Square className="h-2.5 w-2.5 fill-current" />
+                    <span>停止听会</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
           <form onSubmit={handleSubmitAssist} className="flex items-center gap-1.5">
             <div className="flex flex-1 items-center gap-1.5 rounded-xl bg-black/55 px-2.5 py-1.5 ring-1 ring-white/12 focus-within:ring-white/30">
               <input

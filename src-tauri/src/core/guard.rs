@@ -1,3 +1,6 @@
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -11,13 +14,15 @@ use crate::core::skills::{
 use crate::core::storage::Storage;
 use crate::events::EventBus;
 use crate::models::{
-    now_millis, GuardIngestPayload, GuardMessage, GuardMessagePriority, GuardSettings,
-    GuardSummaryProgress, GuardSummaryResponse, SkillExecutionStatus,
+    now_millis, GuardIngestPayload, GuardListenerStatus, GuardMessage, GuardMessagePriority,
+    GuardSettings, GuardSummaryProgress, GuardSummaryResponse, SkillExecutionStatus,
 };
+use crate::platform::PlatformAdapter;
 
 const MAX_GUARD_MESSAGES: usize = 200;
 const MAX_SUMMARY_INPUT_MESSAGES: usize = 40;
 const MAX_SUMMARY_INPUT_BYTES: usize = 12 * 1024;
+const MAX_SEEN_NOTIFICATION_IDS: usize = 512;
 
 const GUARD_SUMMARY_SYSTEM_PROMPT: &str = "\
 你是用户的 AI 消息降噪门卫。请将以下被静音折叠的群聊与系统通知聚合去重，严格输出 3 条极简中文核心摘要：\
@@ -30,6 +35,8 @@ pub struct NotificationGuardService {
     storage: Storage,
     events: EventBus,
     http: reqwest::Client,
+    captured_count: Arc<AtomicUsize>,
+    seen_notification_ids: Arc<Mutex<VecDeque<u32>>>,
 }
 
 impl NotificationGuardService {
@@ -43,7 +50,72 @@ impl NotificationGuardService {
             storage,
             events,
             http,
+            captured_count: Arc::new(AtomicUsize::new(0)),
+            seen_notification_ids: Arc::new(Mutex::new(VecDeque::with_capacity(
+                MAX_SEEN_NOTIFICATION_IDS,
+            ))),
         }
+    }
+
+    pub fn captured_count(&self) -> usize {
+        self.captured_count.load(Ordering::Relaxed)
+    }
+
+    pub fn get_listener_status(&self, platform: &dyn PlatformAdapter) -> GuardListenerStatus {
+        let mut status = platform.get_notification_listener_status();
+        status.enabled = self.storage.load_settings().guard.enabled;
+        status.captured_count = self.captured_count();
+        status
+    }
+
+    pub fn request_listener_access(&self, platform: &dyn PlatformAdapter) -> GuardListenerStatus {
+        let mut status = platform.request_notification_listener_access();
+        status.enabled = self.storage.load_settings().guard.enabled;
+        status.captured_count = self.captured_count();
+        status
+    }
+
+    pub fn poll_and_ingest_from_platform(&self, platform: &dyn PlatformAdapter) -> usize {
+        if !self.storage.load_settings().guard.enabled {
+            return 0;
+        }
+
+        let notifications = platform.poll_system_notifications();
+        if notifications.is_empty() {
+            return 0;
+        }
+
+        let mut ingested = 0usize;
+        for notif in notifications {
+            {
+                let mut seen = match self.seen_notification_ids.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                if seen.contains(&notif.id) {
+                    continue;
+                }
+                if seen.len() >= MAX_SEEN_NOTIFICATION_IDS {
+                    seen.pop_front();
+                }
+                seen.push_back(notif.id);
+            }
+
+            if self
+                .ingest_message(GuardIngestPayload {
+                    source: notif.source,
+                    sender: None,
+                    title: notif.title,
+                    body: notif.body,
+                })
+                .is_ok()
+            {
+                self.captured_count.fetch_add(1, Ordering::Relaxed);
+                ingested += 1;
+            }
+        }
+
+        ingested
     }
 
     pub fn ingest_message(&self, payload: GuardIngestPayload) -> Result<GuardMessage, String> {

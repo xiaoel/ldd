@@ -1,6 +1,6 @@
 [package]
 name = "island-ai"
-version = "1.2.1"
+version = "1.3.0"
 description = "IslandAI — Cross-platform AI Dynamic Island Desktop Hub"
 authors = ["IslandAI Team"]
 edition = "2021"
@@ -50,10 +50,13 @@ keyring = { version = "3", features = ["windows-native"] }
 windows-core = "0.58"
 windows = { version = "0.58", features = [
   "implement",
+  "ApplicationModel",
   "Foundation",
   "Foundation_Collections",
   "Media_Control",
   "Storage_Streams",
+  "UI_Notifications",
+  "UI_Notifications_Management",
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",

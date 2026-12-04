@@ -1,3 +1,4 @@
+pub mod agent_discovery;
 pub mod calendar;
 pub mod clipboard;
 pub mod companion;

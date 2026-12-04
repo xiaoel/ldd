@@ -34,6 +34,10 @@ const MIN_PAUSE_SPLIT_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * MIN_PAUSE_S
 const PAUSE_WINDOW_SAMPLES: usize = (TARGET_SAMPLE_RATE as usize * 35) / 100; // 0.35s
 const CHUNK_DURATION_SECS: usize = 15;
 const CHUNK_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * CHUNK_DURATION_SECS;
+const COPILOT_PAUSE_SPLIT_SECS: usize = 3;
+const COPILOT_PAUSE_SPLIT_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * COPILOT_PAUSE_SPLIT_SECS;
+const COPILOT_CHUNK_DURATION_SECS: usize = 6;
+const COPILOT_CHUNK_SAMPLES: usize = TARGET_SAMPLE_RATE as usize * COPILOT_CHUNK_DURATION_SECS;
 const MIN_FINAL_CHUNK_SAMPLES: usize = TARGET_SAMPLE_RATE as usize / 2; // 0.5s
 const SILENCE_RMS_THRESHOLD: f32 = 0.008;
 const PAUSE_RMS_THRESHOLD: f32 = 0.012;
@@ -1204,20 +1208,23 @@ fn run_audio_capture_loop(
     let mut active_streams: Vec<cpal::Stream> = Vec::new();
     let mut has_mic = false;
 
-    // 1. Open default microphone stream
-    let mic_stream = host
-        .default_input_device()
-        .and_then(|dev| {
-            let cfg = dev.default_input_config().ok()?;
-            build_capture_stream(&dev, &cfg, Arc::clone(&mic_buf), Arc::clone(&pause_flag)).ok()
-        })
-        .filter(|stream| stream.play().is_ok());
-    if let Some(stream) = mic_stream {
-        active_streams.push(stream);
-        has_mic = true;
+    // 1. Open default microphone stream (skipped in system_only stealth mode)
+    if audio_source != MeetingAudioSource::SystemOnly {
+        let mic_stream = host
+            .default_input_device()
+            .and_then(|dev| {
+                let cfg = dev.default_input_config().ok()?;
+                build_capture_stream(&dev, &cfg, Arc::clone(&mic_buf), Arc::clone(&pause_flag))
+                    .ok()
+            })
+            .filter(|stream| stream.play().is_ok());
+        if let Some(stream) = mic_stream {
+            active_streams.push(stream);
+            has_mic = true;
+        }
     }
 
-    // 2. On Windows, open WASAPI loopback stream on default output device when system_and_mic is requested
+    // 2. On Windows, open WASAPI loopback stream on default output device when system_and_mic or system_only is requested
     let has_sys = try_open_system_loopback_stream(
         &host,
         audio_source,
@@ -1272,7 +1279,7 @@ fn run_audio_capture_loop(
             events.emit_meeting_state_updated(snap);
         }
 
-        if let Some(split_len) = find_chunk_split_len(&pending_chunk) {
+        if let Some(split_len) = find_chunk_split_len_for_source(&pending_chunk, audio_source) {
             let chunk: Vec<f32> = pending_chunk.drain(..split_len).collect();
             let _ = transcribe_tx.send(TranscribeJob::Chunk {
                 note_id: note_id.clone(),
@@ -1306,7 +1313,10 @@ fn try_open_system_loopback_stream(
     pause_flag: Arc<AtomicBool>,
     active_streams: &mut Vec<cpal::Stream>,
 ) -> bool {
-    if audio_source != MeetingAudioSource::SystemAndMic {
+    if !matches!(
+        audio_source,
+        MeetingAudioSource::SystemAndMic | MeetingAudioSource::SystemOnly
+    ) {
         return false;
     }
     let loopback = host
@@ -1342,6 +1352,13 @@ fn build_capture_status_text(
 ) -> String {
     match requested {
         MeetingAudioSource::MicOnly => "正在录制：仅麦克风".to_string(),
+        MeetingAudioSource::SystemOnly => {
+            if has_sys {
+                "正在监听：仅对方系统音频（隐形听会模式）".to_string()
+            } else {
+                "系统回环不可用，请检查输出设备或切换为系统音频 + 麦克风".to_string()
+            }
+        }
         MeetingAudioSource::SystemAndMic => {
             if has_mic && has_sys {
                 "正在录制：系统音频 + 麦克风".to_string()
@@ -1448,11 +1465,27 @@ fn build_capture_stream(
 
 /// Pause-aware chunk segmentation: prefers splitting during a >=0.35s speech pause
 /// once >=8s of audio has accumulated, with a hard 15s cap to bound latency.
+#[allow(dead_code)]
 pub fn find_chunk_split_len(pending: &[f32]) -> Option<usize> {
-    if pending.len() >= CHUNK_SAMPLES {
-        return Some(CHUNK_SAMPLES);
+    find_chunk_split_len_for_source(pending, MeetingAudioSource::SystemAndMic)
+}
+
+/// Source-aware chunk segmentation: uses low-latency 3s/6s thresholds in `SystemOnly`
+/// stealth copilot mode and 8s/15s thresholds for standard meeting recording.
+pub fn find_chunk_split_len_for_source(
+    pending: &[f32],
+    audio_source: MeetingAudioSource,
+) -> Option<usize> {
+    let (max_samples, min_pause_samples) = match audio_source {
+        MeetingAudioSource::SystemOnly => (COPILOT_CHUNK_SAMPLES, COPILOT_PAUSE_SPLIT_SAMPLES),
+        MeetingAudioSource::SystemAndMic | MeetingAudioSource::MicOnly => {
+            (CHUNK_SAMPLES, MIN_PAUSE_SPLIT_SAMPLES)
+        }
+    };
+    if pending.len() >= max_samples {
+        return Some(max_samples);
     }
-    if pending.len() >= MIN_PAUSE_SPLIT_SAMPLES {
+    if pending.len() >= min_pause_samples {
         let tail_start = pending.len().saturating_sub(PAUSE_WINDOW_SAMPLES);
         if compute_rms_level(&pending[tail_start..]) < PAUSE_RMS_THRESHOLD {
             return Some(pending.len());
@@ -2492,6 +2525,49 @@ mod tests {
         assert_eq!(
             find_chunk_split_len(&sixteen_sec_loud),
             Some(CHUNK_SAMPLES)
+        );
+    }
+
+    #[test]
+    fn system_only_copilot_chunk_split_is_faster_than_standard() {
+        // 2s continuous speech -> neither mode splits
+        let two_sec_loud = vec![0.2_f32; TARGET_SAMPLE_RATE as usize * 2];
+        assert_eq!(
+            find_chunk_split_len_for_source(&two_sec_loud, MeetingAudioSource::SystemOnly),
+            None
+        );
+
+        // 3s speech + 0.35s silence -> SystemOnly splits, SystemAndMic waits
+        let mut three_sec_with_pause = vec![0.2_f32; COPILOT_PAUSE_SPLIT_SAMPLES];
+        three_sec_with_pause.extend(vec![0.0_f32; PAUSE_WINDOW_SAMPLES]);
+        assert_eq!(
+            find_chunk_split_len_for_source(&three_sec_with_pause, MeetingAudioSource::SystemOnly),
+            Some(three_sec_with_pause.len())
+        );
+        assert_eq!(
+            find_chunk_split_len_for_source(
+                &three_sec_with_pause,
+                MeetingAudioSource::SystemAndMic
+            ),
+            None
+        );
+
+        // 4s continuous loud speech -> neither mode splits
+        let four_sec_loud = vec![0.2_f32; TARGET_SAMPLE_RATE as usize * 4];
+        assert_eq!(
+            find_chunk_split_len_for_source(&four_sec_loud, MeetingAudioSource::SystemOnly),
+            None
+        );
+
+        // 7s continuous loud speech -> SystemOnly caps at 6s, SystemAndMic waits
+        let seven_sec_loud = vec![0.2_f32; TARGET_SAMPLE_RATE as usize * 7];
+        assert_eq!(
+            find_chunk_split_len_for_source(&seven_sec_loud, MeetingAudioSource::SystemOnly),
+            Some(COPILOT_CHUNK_SAMPLES)
+        );
+        assert_eq!(
+            find_chunk_split_len_for_source(&seven_sec_loud, MeetingAudioSource::SystemAndMic),
+            None
         );
     }
 }

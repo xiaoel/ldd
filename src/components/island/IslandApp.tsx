@@ -55,6 +55,7 @@ export function IslandApp({ demoMode = false }: { demoMode?: boolean } = {}) {
 
   const media = useMediaStore((s) => s.media);
   const tasksMap = useAgentStore((s) => s.tasks);
+  const quotas = useAgentStore((s) => s.quotas);
   const primaryAgent = selectPrimaryActiveAgent(tasksMap);
   const hasErrorAgent = Object.values(tasksMap).some((t) => t.stage === 'error');
   const approvalQueue = useAgentStore((s) => s.approvalQueue);
@@ -1080,6 +1081,7 @@ export function IslandApp({ demoMode = false }: { demoMode?: boolean } = {}) {
                     customCompanions={customCompanions}
                     worklife={worklife}
                     worklifePrivacyHidden={isWorklifePrivacyHidden}
+                    quotas={quotas}
                   />
                 </motion.div>
               )}

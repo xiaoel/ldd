@@ -151,6 +151,10 @@ export const useIslandStore = create<IslandStoreState>((set, get) => ({
         void useMeetingStore.getState().loadOfflineModelStatus();
       }
       if (targetTab === 'inbox') void useGuardStore.getState().loadMessages();
+      if (targetTab === 'agent') {
+        void useAgentStore.getState().loadQuotas();
+        void useAgentStore.getState().loadHookStatus();
+      }
     }
   },
 
@@ -177,6 +181,9 @@ export const useIslandStore = create<IslandStoreState>((set, get) => ({
       void useMeetingStore.getState().loadOfflineModelStatus();
     } else if (tab === 'inbox') {
       void useGuardStore.getState().loadMessages();
+    } else if (tab === 'agent') {
+      void useAgentStore.getState().loadQuotas();
+      void useAgentStore.getState().loadHookStatus();
     }
   },
 
@@ -391,6 +398,8 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
     useSkillStore.getState().loadSkills(),
     useMediaStore.getState().loadMedia(),
     useAgentStore.getState().loadTasks(),
+    useAgentStore.getState().loadQuotas(),
+    useAgentStore.getState().loadHookStatus(),
     useTeleprompterStore.getState().loadAvState(),
     useTeleprompterStore.getState().loadScript(),
     useSystemStore.getState().loadMetrics(),
@@ -432,6 +441,9 @@ export async function initIslandSubscriptions(): Promise<UnlistenFn> {
     }),
     listenEvent(EVENTS.AGENT_TASK_UPDATED, (task) => {
       useAgentStore.getState().upsertTask(task);
+    }),
+    listenEvent(EVENTS.AGENT_QUOTAS_UPDATED, (quotas) => {
+      useAgentStore.getState().setQuotas(quotas);
     }),
     listenEvent(EVENTS.AGENT_APPROVAL_REQUESTED, (req) => {
       useAgentStore.getState().enqueueApproval(req);

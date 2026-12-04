@@ -256,6 +256,49 @@ pub struct McpConnectionInfo {
     pub endpoint_url: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiToolQuotaStatus {
+    pub tool_id: String,
+    pub name: String,
+    pub detected: bool,
+    pub active_sessions: u32,
+    pub today_sessions: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub today_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub used_percent: Option<f64>,
+    pub status_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_hint: Option<String>,
+    pub accent_hex: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookInstallStatus {
+    pub claude_code_installed: bool,
+    pub claude_settings_path: String,
+    pub hook_script_path: String,
+    pub auto_approve_low_risk: bool,
+    pub mcp_port: u16,
+    #[serde(default)]
+    pub workbuddy_installed: bool,
+    #[serde(default)]
+    pub workbuddy_settings_path: String,
+    #[serde(default)]
+    pub workbuddy_auto_approve_low_risk: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookInstallResult {
+    pub ok: bool,
+    pub message: String,
+    pub status: HookInstallStatus,
+}
+
 // ============================================================================
 // 5. Magic Slot AI Skill Pipeline & `.island` Recipe Schema (M04 / M14)
 // ============================================================================
@@ -847,6 +890,25 @@ pub struct GuardIngestPayload {
     pub body: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GuardListenerAccessStatus {
+    Allowed,
+    Denied,
+    Unspecified,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardListenerStatus {
+    pub supported: bool,
+    pub access_status: GuardListenerAccessStatus,
+    pub enabled: bool,
+    pub captured_count: usize,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillExportResult {
@@ -921,6 +983,7 @@ pub enum MeetingAudioSource {
     #[default]
     SystemAndMic,
     MicOnly,
+    SystemOnly,
 }
 
 impl MeetingAudioSource {
@@ -928,12 +991,14 @@ impl MeetingAudioSource {
         match self {
             Self::SystemAndMic => "system_and_mic",
             Self::MicOnly => "mic_only",
+            Self::SystemOnly => "system_only",
         }
     }
 
     pub fn from_db_str(s: &str) -> Self {
         match s {
             "mic_only" => Self::MicOnly,
+            "system_only" => Self::SystemOnly,
             _ => Self::SystemAndMic,
         }
     }
@@ -1845,6 +1910,20 @@ mod tests {
 
         let empty: SttSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, SttSettings::default());
+    }
+
+    #[test]
+    fn meeting_audio_source_system_only_roundtrip_and_db_str() {
+        let json = serde_json::to_string(&MeetingAudioSource::SystemOnly).unwrap();
+        assert_eq!(json, "\"system_only\"");
+
+        let parsed: MeetingAudioSource = serde_json::from_str("\"system_only\"").unwrap();
+        assert_eq!(parsed, MeetingAudioSource::SystemOnly);
+        assert_eq!(MeetingAudioSource::SystemOnly.as_str(), "system_only");
+        assert_eq!(
+            MeetingAudioSource::from_db_str("system_only"),
+            MeetingAudioSource::SystemOnly
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   COMMANDS,
   type GuardIngestPayload,
+  type GuardListenerStatus,
   type GuardMessage,
   type GuardSummaryProgress,
 } from '@contracts/ipc';
@@ -21,8 +22,12 @@ interface GuardStoreState {
   activeUrgentAlert: GuardMessage | null;
   summaryState: GuardSummaryState;
   loading: boolean;
+  listenerStatus: GuardListenerStatus | null;
+  listenerBusy: boolean;
 
   loadMessages: () => Promise<void>;
+  loadListenerStatus: () => Promise<void>;
+  requestListenerAccess: () => Promise<GuardListenerStatus | null>;
   ingestMessage: (payload: GuardIngestPayload) => Promise<GuardMessage>;
   markRead: (options: { ids?: string[]; all?: boolean }) => Promise<void>;
   clearMessages: (readOnly?: boolean) => Promise<void>;
@@ -66,6 +71,8 @@ export const useGuardStore = create<GuardStoreState>((set, get) => ({
   activeUrgentAlert: null,
   summaryState: INITIAL_SUMMARY,
   loading: false,
+  listenerStatus: null,
+  listenerBusy: false,
 
   loadMessages: async () => {
     set({ loading: true });
@@ -77,6 +84,27 @@ export const useGuardStore = create<GuardStoreState>((set, get) => ({
       });
     } catch {
       set({ loading: false });
+    }
+  },
+
+  loadListenerStatus: async () => {
+    try {
+      const status = await invokeCommand(COMMANDS.GUARD_GET_LISTENER_STATUS);
+      set({ listenerStatus: status });
+    } catch {
+      // Ignore transient listener status read errors
+    }
+  },
+
+  requestListenerAccess: async () => {
+    set({ listenerBusy: true });
+    try {
+      const status = await invokeCommand(COMMANDS.GUARD_REQUEST_LISTENER_ACCESS);
+      set({ listenerStatus: status, listenerBusy: false });
+      return status;
+    } catch {
+      set({ listenerBusy: false });
+      return null;
     }
   },
 

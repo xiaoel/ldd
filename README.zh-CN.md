@@ -138,7 +138,7 @@
 
 ## 平台支持与下载
 
-当前发布版本：**`v1.2.1`**（即将迎来 **`v1.3.0`** 展示主页与在线 Web Demo），前往 **[GitHub Releases](https://github.com/xiaoel/ldd/releases/latest)** 下载对应平台安装包。
+当前发布版本：**`v1.3.0`**，前往 **[GitHub Releases](https://github.com/xiaoel/ldd/releases/latest)** 下载对应平台安装包。
 
 ### Windows 10 / 11 (`x64`)
 

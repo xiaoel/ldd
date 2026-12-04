@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import type {
   AgentTaskState,
+  AiToolId,
+  AiToolQuotaStatus,
   CustomCompanionItem,
   HudEvent,
   IslandLayoutSettings,
@@ -30,7 +32,7 @@ import type {
 } from '@contracts/ipc';
 import { useCompanionStore, type CompanionMood } from '@/stores/companion-store';
 import type { PomodoroPhase } from '@/stores/system-store';
-import { formatClock, formatDuration, safeAccentColor } from '@/lib/format';
+import { formatClock, formatDuration, formatTokens, safeAccentColor } from '@/lib/format';
 import {
   computeWorkLifeSnapshot,
   formatCountdownHMS,
@@ -64,6 +66,82 @@ interface CompactViewProps {
   customCompanions?: CustomCompanionItem[];
   worklife?: WorkLifeSettings;
   worklifePrivacyHidden?: boolean;
+  quotas?: AiToolQuotaStatus[];
+}
+
+const TOOL_INITIAL_MAP: Record<AiToolId, string> = {
+  'claude-code': 'C',
+  codex: 'X',
+  cursor: 'U',
+  antigravity: 'A',
+  workbuddy: 'W',
+};
+
+function AiQuotaMiniRings({ quotas }: { quotas: AiToolQuotaStatus[] }) {
+  const r = 5.2;
+  const c = 2 * Math.PI * r;
+  return (
+    <div className="flex shrink-0 items-center gap-1">
+      {quotas.slice(0, 4).map((q) => {
+        const accent = safeAccentColor(q.accentHex, '#38BDF8');
+        const pct =
+          typeof q.usedPercent === 'number'
+            ? Math.max(8, Math.min(100, q.usedPercent))
+            : q.activeSessions > 0
+              ? 100
+              : 24;
+        const offset = c * (1 - pct / 100);
+        const tooltip = `${q.name} · ${q.statusLabel}${
+          q.todayTokens ? ` · 今日 ${formatTokens(q.todayTokens)} tok` : ''
+        }`;
+        return (
+          <div
+            key={q.toolId}
+            title={tooltip}
+            className="relative flex h-[14px] w-[14px] shrink-0 items-center justify-center"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 14 14"
+              className="-rotate-90"
+              aria-hidden="true"
+            >
+              <circle
+                cx="7"
+                cy="7"
+                r={r}
+                fill="none"
+                stroke="rgba(255,255,255,0.14)"
+                strokeWidth="1.6"
+              />
+              <circle
+                cx="7"
+                cy="7"
+                r={r}
+                fill="none"
+                stroke={accent}
+                strokeWidth="1.6"
+                strokeDasharray={c}
+                strokeDashoffset={offset}
+                strokeLinecap="round"
+              />
+            </svg>
+            {q.activeSessions > 0 ? (
+              <span
+                className="absolute h-[4px] w-[4px] rounded-full animate-pulse"
+                style={{ backgroundColor: accent }}
+              />
+            ) : (
+              <span className="absolute text-[7px] font-semibold leading-none text-zinc-200/90">
+                {TOOL_INITIAL_MAP[q.toolId]}
+              </span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function NotificationIcon({ tone }: { tone: NotificationTone }) {
@@ -120,6 +198,7 @@ export function CompactView({
   customCompanions,
   worklife,
   worklifePrivacyHidden = false,
+  quotas,
 }: CompactViewProps) {
   const storeSingMouthOpen = useCompanionStore((s) => s.singMouthOpen);
   const storeSingEnergy = useCompanionStore((s) => s.singEnergy);
@@ -463,6 +542,8 @@ export function CompactView({
   }
 
   // P8: Idle Silent Capsule — Cyber Companion protagonist + WorkLife countdown/earnings or minimal clock
+  const detectedQuotas = (quotas ?? []).filter((q) => q.detected).slice(0, 4);
+
   return (
     <div className="flex h-full w-full items-center justify-between gap-2 px-2.5">
       <div className="flex min-w-0 items-center gap-2">
@@ -536,7 +617,10 @@ export function CompactView({
             <span className="font-mono-num">{unreadFoldedCount}</span>
           </span>
         )}
-        {shelfCount > 0 && unreadFoldedCount === 0 && (
+        {detectedQuotas.length > 0 && unreadFoldedCount === 0 && (
+          <AiQuotaMiniRings quotas={detectedQuotas} />
+        )}
+        {shelfCount > 0 && unreadFoldedCount === 0 && detectedQuotas.length === 0 && (
           <span className="flex items-center gap-1 rounded-full bg-white/[0.07] px-1.5 py-[1px] text-[10px] text-zinc-300">
             <Layers className="h-2.5 w-2.5 text-zinc-400" />
             <span className="font-mono-num">{shelfCount}</span>

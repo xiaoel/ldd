@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::models::{
-    AppContextCategory, AvDeviceState, DisplayMetrics, DockEdge, ForegroundContext, MediaCommand,
-    MediaSnapshot, SystemMetrics,
+    AppContextCategory, AvDeviceState, DisplayMetrics, DockEdge, ForegroundContext,
+    GuardListenerAccessStatus, GuardListenerStatus, MediaCommand, MediaSnapshot, SystemMetrics,
 };
 
 #[cfg(target_os = "windows")]
@@ -141,6 +141,14 @@ pub enum ClipboardReadResult {
     Busy,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedSystemNotification {
+    pub id: u32,
+    pub source: String,
+    pub title: String,
+    pub body: String,
+}
+
 pub trait PlatformAdapter: Send + Sync {
     /// Configure the main island window as non-activating, topmost, tool/floating panel
     /// and position it according to the configured dock edge & ratio on the target display.
@@ -252,6 +260,27 @@ pub trait PlatformAdapter: Send + Sync {
 
     /// Opens an external URL through the OS shell, restricted to safe schemes.
     fn open_external_url(&self, url: &str) -> Result<(), String>;
+
+    /// Query whether the OS system notification listener is supported & authorized.
+    fn get_notification_listener_status(&self) -> GuardListenerStatus {
+        GuardListenerStatus {
+            supported: false,
+            access_status: GuardListenerAccessStatus::Unsupported,
+            enabled: false,
+            captured_count: 0,
+            detail: "当前平台暂不支持系统通知中心自动监听".to_string(),
+        }
+    }
+
+    /// Prompt or request OS permission for the system notification listener.
+    fn request_notification_listener_access(&self) -> GuardListenerStatus {
+        self.get_notification_listener_status()
+    }
+
+    /// Poll currently visible OS toast notifications for Notification Guard auto-ingest.
+    fn poll_system_notifications(&self) -> Vec<CapturedSystemNotification> {
+        Vec::new()
+    }
 }
 
 pub fn create_platform_adapter() -> Arc<dyn PlatformAdapter> {

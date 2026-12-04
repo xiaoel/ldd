@@ -7,16 +7,18 @@ use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tracing::{info, warn};
 
 use crate::models::{
-    now_millis, today_start_millis, AgentTaskState, AppSettings, ApprovalDecision, AvDeviceState,
-    CalendarEvent, ClipboardItem, CustomCompanionItem, DailyStatsSummary, DisplayMetrics, DockEdge,
-    ForegroundContext, GuardIngestPayload, GuardMessage, GuardMessagePriority,
-    GuardSummaryResponse, HitRect, McpConnectionInfo, MediaCommand, MediaControlAction,
-    MediaSnapshot, MeetingAudioSource, MeetingNote, MeetingRecorderState,
-    MeetingSummarizeResponse, MemoItem, OfflineModelStatus, PartialAppSettings, QuickAskRequest,
-    QuickAskResponse, SaveCustomCompanionPayload, ShelfItem, SkillExecuteResponse,
-    SkillExportResult, SkillImportResult, SkillManifest, SttMode, SystemMetrics,
-    TeleprompterAssistMode, TeleprompterAssistResponse, TeleprompterScriptPayload,
-    UpdateDownloadProgress, UpdateInfo, WoodenFishTapResult,
+    now_millis, today_start_millis, AgentTaskState, AiToolQuotaStatus, AppSettings,
+    ApprovalDecision, AvDeviceState, CalendarEvent, ClipboardItem, CustomCompanionItem,
+    DailyStatsSummary, DisplayMetrics, DockEdge, ForegroundContext, GuardIngestPayload,
+    GuardListenerStatus, GuardMessage, GuardMessagePriority, GuardSummaryResponse, HitRect,
+    HookInstallResult,
+    HookInstallStatus, McpConnectionInfo, MediaCommand, MediaControlAction, MediaSnapshot,
+    MeetingAudioSource, MeetingNote, MeetingRecorderState, MeetingSummarizeResponse, MemoItem,
+    OfflineModelStatus, PartialAppSettings, QuickAskRequest, QuickAskResponse,
+    SaveCustomCompanionPayload, ShelfItem, SkillExecuteResponse, SkillExportResult,
+    SkillImportResult, SkillManifest, SttMode, SystemMetrics, TeleprompterAssistMode,
+    TeleprompterAssistResponse, TeleprompterScriptPayload, UpdateDownloadProgress, UpdateInfo,
+    WoodenFishTapResult,
 };
 use crate::state::AppState;
 
@@ -405,6 +407,28 @@ pub async fn guard_open_source(
         .map_err(|e| format!("Failed to activate source app: {e}"))?
 }
 
+#[tauri::command]
+pub async fn guard_get_listener_status(
+    state: State<'_, AppState>,
+) -> Result<GuardListenerStatus, String> {
+    let guard = state.guard.clone();
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || guard.get_listener_status(platform.as_ref()))
+        .await
+        .map_err(|e| format!("Failed to query notification listener status: {e}"))
+}
+
+#[tauri::command]
+pub async fn guard_request_listener_access(
+    state: State<'_, AppState>,
+) -> Result<GuardListenerStatus, String> {
+    let guard = state.guard.clone();
+    let platform = state.platform.clone();
+    tokio::task::spawn_blocking(move || guard.request_listener_access(platform.as_ref()))
+        .await
+        .map_err(|e| format!("Failed to request notification listener access: {e}"))
+}
+
 // ============================================================================
 // Windows Parity: Autostart, Fullscreen Avoidance & Region Screenshot
 // ============================================================================
@@ -499,6 +523,71 @@ pub fn mcp_get_connection_info(state: State<'_, AppState>) -> McpConnectionInfo 
 #[tauri::command]
 pub fn agent_list_tasks(state: State<'_, AppState>) -> Vec<AgentTaskState> {
     state.mcp.list_tasks()
+}
+
+#[tauri::command]
+pub async fn agent_get_quota_snapshots(
+    state: State<'_, AppState>,
+) -> Result<Vec<AiToolQuotaStatus>, String> {
+    let discovery = state.agent_discovery.clone();
+    tokio::task::spawn_blocking(move || discovery.get_snapshots())
+        .await
+        .map_err(|e| format!("Failed to get AI tool quota snapshots: {e}"))
+}
+
+#[tauri::command]
+pub async fn agent_refresh_discovery(
+    state: State<'_, AppState>,
+) -> Result<Vec<AiToolQuotaStatus>, String> {
+    let discovery = state.agent_discovery.clone();
+    tokio::task::spawn_blocking(move || discovery.refresh_discovery())
+        .await
+        .map_err(|e| format!("Failed to refresh AI tool discovery: {e}"))
+}
+
+#[tauri::command]
+pub fn hooks_get_status(state: State<'_, AppState>) -> HookInstallStatus {
+    state
+        .agent_discovery
+        .get_hook_status(state.mcp.current_port())
+}
+
+#[tauri::command]
+pub fn hooks_install_claude_code(
+    auto_approve_low_risk: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<HookInstallResult, String> {
+    state
+        .agent_discovery
+        .install_claude_code_hooks(auto_approve_low_risk.unwrap_or(true), state.mcp.current_port())
+}
+
+#[tauri::command]
+pub fn hooks_uninstall_claude_code(
+    state: State<'_, AppState>,
+) -> Result<HookInstallResult, String> {
+    state
+        .agent_discovery
+        .uninstall_claude_code_hooks(state.mcp.current_port())
+}
+
+#[tauri::command]
+pub fn hooks_install_workbuddy(
+    auto_approve_low_risk: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<HookInstallResult, String> {
+    state
+        .agent_discovery
+        .install_workbuddy_hooks(auto_approve_low_risk.unwrap_or(true), state.mcp.current_port())
+}
+
+#[tauri::command]
+pub fn hooks_uninstall_workbuddy(
+    state: State<'_, AppState>,
+) -> Result<HookInstallResult, String> {
+    state
+        .agent_discovery
+        .uninstall_workbuddy_hooks(state.mcp.current_port())
 }
 
 // ============================================================================

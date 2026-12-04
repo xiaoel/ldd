@@ -34,8 +34,8 @@ export function DragMorphView({ splitMidX = 410 }: { splitMidX?: number }) {
 
   const visibleSkills =
     mimeFilter === 'all'
-      ? skills.slice(0, 4)
-      : skills.filter((s) => matchMime(mimeFilter, s.acceptMime)).slice(0, 4);
+      ? skills.slice(0, 6)
+      : skills.filter((s) => matchMime(mimeFilter, s.acceptMime)).slice(0, 6);
 
   const handleZoneDrop = (zone: 'shelf' | 'magic', skillId?: string) => (e: DragEvent) => {
     e.preventDefault();
@@ -143,7 +143,7 @@ export function DragMorphView({ splitMidX = 410 }: { splitMidX?: number }) {
           </div>
 
           {/* Dynamic Skill Bubbles */}
-          <div className="my-2 grid grid-cols-2 gap-1.5">
+          <div className="island-scroll my-2 grid max-h-[108px] grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
             {visibleSkills.map((skill) => {
               const selected = selectedDragSkillId === skill.id;
               return (
@@ -174,8 +174,14 @@ export function DragMorphView({ splitMidX = 410 }: { splitMidX?: number }) {
                     <div className="truncate text-[11px] font-medium leading-tight">
                       {skill.name}
                     </div>
-                    <div className="mt-0.5 truncate text-[9.5px] text-zinc-400">
-                      {skill.executor.type === 'local_transform' ? '本地处理' : 'AI 管道'}
+                    <div
+                      className={`mt-0.5 truncate text-[9.5px] ${
+                        skill.executor.type === 'local_transform'
+                          ? 'text-emerald-300'
+                          : 'text-zinc-400'
+                      }`}
+                    >
+                      {skill.executor.type === 'local_transform' ? '本地免Key' : 'AI 管道'}
                     </div>
                   </div>
                 </button>

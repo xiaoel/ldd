@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use crate::core::agent_discovery::AgentDiscoveryService;
 use crate::core::calendar::CalendarService;
 use crate::core::clipboard::ClipboardService;
 use crate::core::companion::CompanionTracker;
@@ -38,6 +39,7 @@ pub struct AppState {
     pub updater: UpdaterService,
     pub last_foreground: Arc<Mutex<Option<ForegroundContext>>>,
     pub mcp: McpService,
+    pub agent_discovery: AgentDiscoveryService,
     pub hit_test: HitTestController,
     pub platform: Arc<dyn PlatformAdapter>,
     pub events: EventBus,

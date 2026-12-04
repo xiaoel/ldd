@@ -138,7 +138,7 @@ Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Framer Motion
 
 ## Platform Support & Downloads
 
-Current release: **`v1.2.1`** (upcoming **`v1.3.0`** storefront & Web Demo) on **[GitHub Releases](https://github.com/xiaoel/ldd/releases/latest)**.
+Current release: **`v1.3.0`** on **[GitHub Releases](https://github.com/xiaoel/ldd/releases/latest)**.
 
 ### Windows 10 / 11 (`x64`)
 

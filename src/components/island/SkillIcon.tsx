@@ -1,6 +1,8 @@
 import {
+  Braces,
   Brain,
   Code2,
+  Eraser,
   FileSpreadsheet,
   FileText,
   Flame,
@@ -12,8 +14,9 @@ import {
   Mail,
   ScanText,
   Shield,
+  ShieldCheck,
   Sparkles,
-  Table2,
+  Table,
   Terminal,
   Wand2,
   WandSparkles,
@@ -50,7 +53,11 @@ export function SkillIcon({ name, ...props }: SkillIconProps) {
     case 'scan-text':
       return <ScanText {...props} />;
     case 'table':
-      return <Table2 {...props} />;
+      return <Table {...props} />;
+    case 'braces':
+      return <Braces {...props} />;
+    case 'eraser':
+      return <Eraser {...props} />;
     case 'file-spreadsheet':
       return <FileSpreadsheet {...props} />;
     case 'wand-sparkles':
@@ -73,6 +80,8 @@ export function SkillIcon({ name, ...props }: SkillIconProps) {
       return <Brain {...props} />;
     case 'shield':
       return <Shield {...props} />;
+    case 'shield-check':
+      return <ShieldCheck {...props} />;
     case 'file-text':
       return <FileText {...props} />;
     case 'image':

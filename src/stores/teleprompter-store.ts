@@ -37,6 +37,9 @@ interface TeleprompterStoreState {
   isScrolling: boolean;
   scrollProgress: number;
   voiceFollowEnabled: boolean;
+  activeSpeakableIndex: number;
+  lastCapturedQuestion: string | null;
+  speechFollowStatus: 'idle' | 'listening_speech' | 'rms_fallback';
   script: string;
   contextNotes: string;
   isEditingScript: boolean;
@@ -56,6 +59,10 @@ interface TeleprompterStoreState {
   setIsScrolling: (scrolling: boolean) => void;
   setScrollProgress: (progress: number) => void;
   setVoiceFollowEnabled: (enabled: boolean) => void;
+  setActiveSpeakableIndex: (idx: number) => void;
+  setSpeechFollowStatus: (status: 'idle' | 'listening_speech' | 'rms_fallback') => void;
+  setLastCapturedQuestion: (q: string | null) => void;
+  resetVoiceCursor: () => void;
   setEditingScript: (editing: boolean) => void;
   toggleCaptureProtection: () => Promise<boolean>;
   syncCaptureProtectionFromSettings: (excludeFromCapture: boolean) => Promise<void>;
@@ -103,6 +110,9 @@ export const useTeleprompterStore = create<TeleprompterStoreState>((set, get) =>
   isScrolling: false,
   scrollProgress: 0,
   voiceFollowEnabled: false,
+  activeSpeakableIndex: -1,
+  lastCapturedQuestion: null,
+  speechFollowStatus: 'idle',
   script: DEFAULT_TELEPROMPTER_SCRIPT.script,
   contextNotes: DEFAULT_TELEPROMPTER_SCRIPT.contextNotes,
   isEditingScript: false,
@@ -136,6 +146,7 @@ export const useTeleprompterStore = create<TeleprompterStoreState>((set, get) =>
     set({
       script: payload.script,
       contextNotes: payload.contextNotes,
+      activeSpeakableIndex: -1,
     });
   },
 
@@ -144,7 +155,7 @@ export const useTeleprompterStore = create<TeleprompterStoreState>((set, get) =>
       script,
       contextNotes,
     });
-    set({ script, contextNotes });
+    set({ script, contextNotes, activeSpeakableIndex: -1 });
     void broadcastTeleprompterScriptUpdated({ script, contextNotes });
   },
 
@@ -179,6 +190,7 @@ export const useTeleprompterStore = create<TeleprompterStoreState>((set, get) =>
       isOpen: false,
       isScrolling: false,
       voiceFollowEnabled: false,
+      speechFollowStatus: 'idle',
       isEditingScript: false,
     });
   },
@@ -202,7 +214,19 @@ export const useTeleprompterStore = create<TeleprompterStoreState>((set, get) =>
   setScrollProgress: (scrollProgress) =>
     set({ scrollProgress: Math.max(0, Math.min(1, scrollProgress)) }),
 
-  setVoiceFollowEnabled: (voiceFollowEnabled) => set({ voiceFollowEnabled }),
+  setVoiceFollowEnabled: (voiceFollowEnabled) =>
+    set((state) => ({
+      voiceFollowEnabled,
+      speechFollowStatus: voiceFollowEnabled ? state.speechFollowStatus : 'idle',
+    })),
+
+  setActiveSpeakableIndex: (activeSpeakableIndex) => set({ activeSpeakableIndex }),
+
+  setSpeechFollowStatus: (speechFollowStatus) => set({ speechFollowStatus }),
+
+  setLastCapturedQuestion: (lastCapturedQuestion) => set({ lastCapturedQuestion }),
+
+  resetVoiceCursor: () => set({ activeSpeakableIndex: -1 }),
 
   setEditingScript: (isEditingScript) =>
     set((state) => ({

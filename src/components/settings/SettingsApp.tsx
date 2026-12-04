@@ -31,15 +31,18 @@ import {
   Music,
   Pencil,
   Play,
+  Plug,
   Plus,
   RefreshCw,
   RotateCcw,
   ScrollText,
   Shield,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
+  Unplug,
   Upload,
   Video,
   Volume2,
@@ -61,6 +64,7 @@ import {
   type WorkLifeSettings,
 } from '@contracts/ipc';
 import { useSettingsStore } from '@/stores/settings-store';
+import { useAgentStore } from '@/stores/agent-store';
 import { useTeleprompterStore } from '@/stores/teleprompter-store';
 import { useCompanionStore } from '@/stores/companion-store';
 import { useSkillStore } from '@/stores/skill-store';
@@ -72,7 +76,7 @@ import {
   startCalendarTicker,
   useCalendarStore,
 } from '@/stores/calendar-store';
-import { copyToClipboard, formatBytes } from '@/lib/format';
+import { copyToClipboard, formatBytes, formatTokens, safeAccentColor } from '@/lib/format';
 import {
   OFFLINE_STT_MODELS,
   getOfflineSttModelMeta,
@@ -253,6 +257,29 @@ export function SettingsApp() {
   const setApiKey = useSettingsStore((s) => s.setApiKey);
   const setSttApiKey = useSettingsStore((s) => s.setSttApiKey);
 
+  // Zero-config AI Quota & Claude Code / WorkBuddy Hooks state
+  const quotas = useAgentStore((s) => s.quotas);
+  const quotasLoading = useAgentStore((s) => s.quotasLoading);
+  const hookStatus = useAgentStore((s) => s.hookStatus);
+  const hookBusy = useAgentStore((s) => s.hookBusy);
+  const hookMessage = useAgentStore((s) => s.hookMessage);
+  const refreshDiscovery = useAgentStore((s) => s.refreshDiscovery);
+  const installClaudeHooks = useAgentStore((s) => s.installClaudeHooks);
+  const uninstallClaudeHooks = useAgentStore((s) => s.uninstallClaudeHooks);
+  const installWorkbuddyHooks = useAgentStore((s) => s.installWorkbuddyHooks);
+  const uninstallWorkbuddyHooks = useAgentStore((s) => s.uninstallWorkbuddyHooks);
+  const [hookAutoApproveLowRisk, setHookAutoApproveLowRisk] = useState(true);
+
+  useEffect(() => {
+    if (!hookStatus) return;
+    const effective = hookStatus.claudeCodeInstalled
+      ? hookStatus.autoApproveLowRisk
+      : hookStatus.workbuddyInstalled
+        ? (hookStatus.workbuddyAutoApproveLowRisk ?? hookStatus.autoApproveLowRisk)
+        : hookStatus.autoApproveLowRisk;
+    setHookAutoApproveLowRisk(effective);
+  }, [hookStatus]);
+
   // STT & Offline Model state (M16)
   const offlineModel = useMeetingStore((s) => s.offlineModel);
   const loadOfflineModelStatus = useMeetingStore((s) => s.loadOfflineModelStatus);
@@ -322,6 +349,8 @@ export function SettingsApp() {
 
   // Guard settings local tag inputs
   const guardSettings: GuardSettings = settings.guard ?? DEFAULT_GUARD_SETTINGS;
+  const listenerStatus = useGuardStore((s) => s.listenerStatus);
+  const listenerBusy = useGuardStore((s) => s.listenerBusy);
   const [keywordInput, setKeywordInput] = useState('');
   const [mutedSourceInput, setMutedSourceInput] = useState('');
   const [autoSummarizeInput, setAutoSummarizeInput] = useState(
@@ -371,9 +400,12 @@ export function SettingsApp() {
     });
     void loadMcpInfo();
     void loadTpScript();
+    void useAgentStore.getState().loadQuotas();
+    void useAgentStore.getState().loadHookStatus();
     void useSkillStore.getState().loadSkills();
     void useCompanionStore.getState().loadCustomCompanions();
     void useGuardStore.getState().loadMessages();
+    void useGuardStore.getState().loadListenerStatus();
     void useCalendarStore.getState().loadNext();
     void loadOfflineModelStatus();
     void loadUpdaterStatus();
@@ -391,6 +423,9 @@ export function SettingsApp() {
       }),
       listenEvent(EVENTS.COMPANION_CUSTOM_UPDATED, (list) => {
         useCompanionStore.getState().setCustomCompanions(list);
+      }),
+      listenEvent(EVENTS.AGENT_QUOTAS_UPDATED, (nextQuotas) => {
+        useAgentStore.getState().setQuotas(nextQuotas);
       }),
       listenEvent(EVENTS.SKILLS_UPDATED, (skills) => {
         useSkillStore.getState().setSkills(skills);
@@ -487,6 +522,12 @@ export function SettingsApp() {
   useEffect(() => {
     setCalendarDraft(settings.calendar ?? DEFAULT_CALENDAR_SETTINGS);
   }, [settings.calendar]);
+
+  useEffect(() => {
+    if (section === 'guard') {
+      void useGuardStore.getState().loadListenerStatus();
+    }
+  }, [section]);
 
   useEffect(() => {
     setAutoSummarizeInput(String(guardSettings.autoSummarizeCount));
@@ -3154,6 +3195,81 @@ export function SettingsApp() {
               />
             </div>
 
+            {/* WinRT System Notification Auto-Ingest */}
+            <div className="space-y-3 rounded-2xl bg-[#121317] p-4 ring-1 ring-white/[0.08]">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[13px] font-semibold text-zinc-100">
+                        WinRT 系统通知自动接管（Windows 10 / 11）
+                      </span>
+                      {(() => {
+                        if (!listenerStatus?.supported || listenerStatus.accessStatus === 'unsupported') {
+                          return (
+                            <span className="rounded-full bg-zinc-500/15 px-2 py-0.5 text-[10.5px] font-medium text-zinc-400 ring-1 ring-zinc-500/25">
+                              仅 Windows 支持
+                            </span>
+                          );
+                        }
+                        if (listenerStatus.accessStatus === 'allowed') {
+                          return (
+                            <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300 ring-1 ring-emerald-400/30">
+                              已授权监听中
+                            </span>
+                          );
+                        }
+                        if (listenerStatus.accessStatus === 'denied') {
+                          return (
+                            <span className="rounded-full bg-red-500/15 px-2 py-0.5 text-[10.5px] font-medium text-red-300 ring-1 ring-red-400/30">
+                              已拒绝
+                            </span>
+                          );
+                        }
+                        return (
+                          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium text-amber-300 ring-1 ring-amber-400/30">
+                            未授权
+                          </span>
+                        );
+                      })()}
+                    </div>
+                    <p className="mt-1 text-[11.5px] text-zinc-400">
+                      {listenerStatus?.detail ?? '正在读取 WinRT 通知监听状态...'}
+                    </p>
+                  </div>
+                </div>
+                <span className="shrink-0 rounded-full bg-white/[0.05] px-2.5 py-1 font-mono-num text-[11px] text-zinc-300 ring-1 ring-white/[0.08]">
+                  已捕获 {listenerStatus?.capturedCount ?? 0} 条
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={listenerBusy || !listenerStatus?.supported}
+                  onClick={() => void useGuardStore.getState().requestListenerAccess()}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-sky-500/15 px-3 py-1.5 text-[12px] font-medium text-sky-200 ring-1 ring-sky-400/30 transition hover:bg-sky-500/25 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {listenerBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  )}
+                  授权并开启 WinRT 接管
+                </button>
+                <button
+                  type="button"
+                  disabled={listenerBusy}
+                  onClick={() => void useGuardStore.getState().loadListenerStatus()}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-white/[0.05] px-3 py-1.5 text-[12px] font-medium text-zinc-300 ring-1 ring-white/10 transition hover:bg-white/[0.1] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${listenerBusy ? 'animate-spin' : ''}`} />
+                  刷新状态
+                </button>
+              </div>
+            </div>
+
             {/* Auto Summary Threshold */}
             <div className="flex items-center justify-between gap-4 rounded-2xl bg-[#121317] p-4 ring-1 ring-white/[0.08]">
               <div>
@@ -3323,6 +3439,295 @@ export function SettingsApp() {
               <p className="mt-1 text-[12.5px] text-zinc-400">
                 统一管理 OpenAI-Compatible 模型密钥（系统钥匙串加密托管）与本地 MCP Server 接入配置。
               </p>
+            </div>
+
+            {/* Zero-Config AI Agent Radar & Native Hooks */}
+            <div className="space-y-4 rounded-2xl bg-[#121317] p-5 ring-1 ring-white/[0.08]">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[14px] font-semibold text-zinc-100">
+                      免配置 AI Agent 雷达 & Hooks
+                    </h3>
+                    {hookStatus?.claudeCodeInstalled || hookStatus?.workbuddyInstalled ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300 ring-1 ring-emerald-400/25">
+                        <CheckCircle2 className="h-3 w-3" />
+                        {[
+                          hookStatus?.claudeCodeInstalled ? 'Claude Code' : null,
+                          hookStatus?.workbuddyInstalled ? 'WorkBuddy' : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' + ')}{' '}
+                        已接入
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-zinc-400 ring-1 ring-white/[0.08]">
+                        未接入
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[12px] text-zinc-400">
+                    自动读取本地 AI 工具会话与配额，并通过 Claude Code / WorkBuddy 原生 Hooks 免配接管 PreToolUse 审批闸门。
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={quotasLoading}
+                  onClick={() => void refreshDiscovery()}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-xl bg-white/[0.06] px-3 py-1.5 text-[12px] font-medium text-zinc-200 ring-1 ring-white/10 transition hover:bg-white/[0.12] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${quotasLoading ? 'animate-spin' : ''}`}
+                  />
+                  <span>重新扫描</span>
+                </button>
+              </div>
+
+              {/* Detected AI Tools Grid */}
+              <div className="grid grid-cols-2 gap-2.5">
+                {quotas.map((q) => {
+                  const accent = safeAccentColor(q.accentHex, '#38BDF8');
+                  return (
+                    <div
+                      key={q.toolId}
+                      className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 ring-1 ${
+                        q.detected
+                          ? 'bg-black/40 ring-white/10'
+                          : 'bg-black/20 opacity-55 ring-white/5'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                            q.activeSessions > 0 ? 'animate-pulse' : ''
+                          }`}
+                          style={{ backgroundColor: q.detected ? accent : '#52525b' }}
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-[12.5px] font-medium text-zinc-100">
+                            {q.name}
+                          </div>
+                          <div className="truncate text-[11px] text-zinc-400">
+                            {q.statusLabel}
+                            {q.resetHint ? ` · ${q.resetHint}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right font-mono-num">
+                        {typeof q.usedPercent === 'number' && (
+                          <div className="text-[11.5px] font-semibold text-zinc-200">
+                            {q.usedPercent}%
+                          </div>
+                        )}
+                        {typeof q.todayTokens === 'number' && q.todayTokens > 0 && (
+                          <div className="text-[10.5px] text-zinc-400">
+                            {formatTokens(q.todayTokens)} tok
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Hook Path & Auto-Approve Toggle */}
+              {(() => {
+                const claudeInstalled = Boolean(hookStatus?.claudeCodeInstalled);
+                const workbuddyInstalled = Boolean(hookStatus?.workbuddyInstalled);
+                const policyNeedsSync =
+                  (claudeInstalled &&
+                    hookStatus?.autoApproveLowRisk !== hookAutoApproveLowRisk) ||
+                  (workbuddyInstalled &&
+                    (hookStatus?.workbuddyAutoApproveLowRisk ??
+                      hookStatus?.autoApproveLowRisk) !== hookAutoApproveLowRisk);
+
+                const syncInstalledPolicies = async (nextAutoApprove: boolean) => {
+                  if (hookBusy) return;
+                  let updated = false;
+                  if (claudeInstalled) {
+                    const res = await installClaudeHooks(nextAutoApprove);
+                    if (res?.ok) updated = true;
+                  }
+                  if (workbuddyInstalled) {
+                    const res = await installWorkbuddyHooks(nextAutoApprove);
+                    if (res?.ok) updated = true;
+                  }
+                  if (updated) {
+                    showToast(
+                      nextAutoApprove
+                        ? '已更新策略：低危工具自动放行'
+                        : '已更新策略：严格拦截确认',
+                    );
+                  }
+                };
+
+                const handleToggleAutoApprove = async () => {
+                  if (hookBusy) return;
+                  const next = !hookAutoApproveLowRisk;
+                  setHookAutoApproveLowRisk(next);
+                  if (claudeInstalled || workbuddyInstalled) {
+                    await syncInstalledPolicies(next);
+                  }
+                };
+
+                const hookTargets = [
+                  {
+                    id: 'claude-code',
+                    label: 'Claude Code',
+                    installed: claudeInstalled,
+                    settingsPath: hookStatus?.claudeSettingsPath ?? '~/.claude/settings.json',
+                    onInstall: () => void installClaudeHooks(hookAutoApproveLowRisk),
+                    onUninstall: () => void uninstallClaudeHooks(),
+                    installText: '一键安装 Claude Code Hooks',
+                    uninstallText: '卸载 Claude Code Hooks',
+                  },
+                  {
+                    id: 'workbuddy',
+                    label: 'WorkBuddy',
+                    installed: workbuddyInstalled,
+                    settingsPath:
+                      hookStatus?.workbuddySettingsPath ?? '~/.workbuddy/settings.json',
+                    onInstall: () => void installWorkbuddyHooks(hookAutoApproveLowRisk),
+                    onUninstall: () => void uninstallWorkbuddyHooks(),
+                    installText: '一键安装 WorkBuddy Hooks',
+                    uninstallText: '卸载 WorkBuddy Hooks',
+                  },
+                ];
+
+                return (
+                  <div className="space-y-3 rounded-xl bg-black/40 p-3.5 ring-1 ring-white/[0.07]">
+                    {/* Side-by-side Claude Code & WorkBuddy Hook Cards */}
+                    <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                      {hookTargets.map((target) => (
+                        <div
+                          key={target.id}
+                          className="flex flex-col justify-between gap-2.5 rounded-xl bg-white/[0.03] p-3 ring-1 ring-white/[0.07]"
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[12.5px] font-semibold text-zinc-100">
+                                {target.label}
+                              </span>
+                              {target.installed ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-300 ring-1 ring-emerald-400/25">
+                                  <CheckCircle2 className="h-2.5 w-2.5" />
+                                  已接入
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center rounded-full bg-white/[0.06] px-2 py-0.5 text-[10px] text-zinc-400 ring-1 ring-white/[0.08]">
+                                  未接入
+                                </span>
+                              )}
+                            </div>
+                            <code
+                              title={target.settingsPath}
+                              className="block truncate rounded-md bg-white/[0.05] px-2 py-1 font-mono-num text-[11px] text-zinc-300"
+                            >
+                              {target.settingsPath}
+                            </code>
+                          </div>
+
+                          {target.installed ? (
+                            <button
+                              type="button"
+                              disabled={hookBusy}
+                              onClick={target.onUninstall}
+                              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-red-500/15 px-3 py-1.5 text-[11.5px] font-medium text-red-300 ring-1 ring-red-400/25 transition hover:bg-red-500/25 disabled:opacity-50"
+                            >
+                              <Unplug className="h-3.5 w-3.5" />
+                              <span>{hookBusy ? '处理中...' : target.uninstallText}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={hookBusy}
+                              onClick={target.onInstall}
+                              className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-zinc-100 px-3 py-1.5 text-[11.5px] font-semibold text-zinc-950 transition hover:bg-white active:scale-95 disabled:opacity-50"
+                            >
+                              <Plug className="h-3.5 w-3.5" />
+                              <span>{hookBusy ? '写入配置中...' : target.installText}</span>
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Auto-Approve Low-Risk Toggle */}
+                    <div className="flex items-center justify-between gap-3 pt-0.5">
+                      <div>
+                        <div className="flex items-center gap-1.5 text-[12.5px] font-medium text-zinc-200">
+                          <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                          <span>低危工具自动放行</span>
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-zinc-400">
+                          Read / Glob / Grep 等只读检索自动放行，仅拦截 Bash / Write / Edit 等变更操作；已安装态切换将直接同步重装生效。
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        {policyNeedsSync && (
+                          <button
+                            type="button"
+                            disabled={hookBusy}
+                            onClick={() => void syncInstalledPolicies(hookAutoApproveLowRisk)}
+                            className="cursor-pointer rounded-lg bg-sky-500/20 px-2.5 py-1 text-[11px] font-medium text-sky-300 ring-1 ring-sky-400/30 transition hover:bg-sky-500/30 disabled:opacity-50"
+                          >
+                            {hookBusy ? '更新中...' : '更新策略'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          role="switch"
+                          disabled={hookBusy}
+                          aria-checked={hookAutoApproveLowRisk}
+                          onClick={() => void handleToggleAutoApprove()}
+                          className={`relative h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors disabled:opacity-50 ${
+                            hookAutoApproveLowRisk ? 'bg-emerald-500' : 'bg-zinc-700'
+                          }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 h-5 w-5 rounded-full bg-white transition-transform ${
+                              hookAutoApproveLowRisk ? 'left-[22px]' : 'left-0.5'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Auto Mode Safety Fallback Notice */}
+                    <div className="flex items-start gap-2 rounded-lg bg-emerald-500/[0.07] px-3 py-2 text-[11px] leading-relaxed text-emerald-200/90 ring-1 ring-emerald-400/20">
+                      <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span>
+                        已启用 Auto Mode 安全兜底（Claude{' '}
+                        <code className="rounded bg-white/10 px-1 py-0.5 font-mono-num text-[10.5px] text-emerald-100">
+                          auto
+                        </code>{' '}
+                        /{' '}
+                        <code className="rounded bg-white/10 px-1 py-0.5 font-mono-num text-[10.5px] text-emerald-100">
+                          bypassPermissions
+                        </code>{' '}
+                        模式下日常读写与常规命令自动放行，仅命中{' '}
+                        <code className="rounded bg-white/10 px-1 py-0.5 font-mono-num text-[10.5px] text-amber-200">
+                          rm -rf
+                        </code>{' '}
+                        /{' '}
+                        <code className="rounded bg-white/10 px-1 py-0.5 font-mono-num text-[10.5px] text-amber-200">
+                          git push --force
+                        </code>{' '}
+                        /{' '}
+                        <code className="rounded bg-white/10 px-1 py-0.5 font-mono-num text-[10.5px] text-amber-200">
+                          DROP TABLE
+                        </code>{' '}
+                        等高危正则时弹灵动岛确认）
+                      </span>
+                    </div>
+
+                    {hookMessage && (
+                      <div className="text-[11.5px] text-emerald-300">{hookMessage}</div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Quick Presets */}

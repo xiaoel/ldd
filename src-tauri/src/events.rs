@@ -6,14 +6,14 @@ use tauri::Emitter;
 use tracing::warn;
 
 use crate::models::{
-    AgentTaskState, AppSettings, ApprovalExpiredPayload, ApprovalRequest, AvDeviceState,
-    CalendarEvent, ClipboardItem, CompanionActivityEvent, CustomCompanionItem, DragWakePayload,
-    ForegroundContext, FullscreenState, GuardMessage, GuardSummaryProgress, HudEvent,
-    IslandDragPreviewPayload, IslandNotificationPayload, MediaSnapshot, MeetingRecorderState,
-    MeetingSummaryProgress, MeetingTranscriptUpdatedPayload, NativeDropPayload, OfflineModelStatus,
-    QuickAskProgress, QuickAskTogglePayload, SkillExecutionResult, SkillManifest, SystemMetrics,
-    TeleprompterAssistProgress, TeleprompterTogglePayload, UpdateDownloadProgress,
-    WoodenFishTapResult,
+    AgentTaskState, AiToolQuotaStatus, AppSettings, ApprovalExpiredPayload, ApprovalRequest,
+    AvDeviceState, CalendarEvent, ClipboardItem, CompanionActivityEvent, CustomCompanionItem,
+    DragWakePayload, ForegroundContext, FullscreenState, GuardMessage, GuardSummaryProgress,
+    HudEvent, IslandDragPreviewPayload, IslandNotificationPayload, MediaSnapshot,
+    MeetingRecorderState, MeetingSummaryProgress, MeetingTranscriptUpdatedPayload,
+    NativeDropPayload, OfflineModelStatus, QuickAskProgress, QuickAskTogglePayload,
+    SkillExecutionResult, SkillManifest, SystemMetrics, TeleprompterAssistProgress,
+    TeleprompterTogglePayload, UpdateDownloadProgress, WoodenFishTapResult,
 };
 
 pub const EVENT_DRAG_WAKE: &str = "island://drag-wake";
@@ -24,6 +24,7 @@ pub const EVENT_MEDIA_UPDATED: &str = "media://updated";
 pub const EVENT_AGENT_TASK_UPDATED: &str = "agent://task-updated";
 pub const EVENT_AGENT_APPROVAL_REQUESTED: &str = "agent://approval-requested";
 pub const EVENT_AGENT_APPROVAL_EXPIRED: &str = "agent://approval-expired";
+pub const EVENT_AGENT_QUOTAS_UPDATED: &str = "agent://quotas-updated";
 pub const EVENT_SKILL_PROGRESS: &str = "skill://progress";
 pub const EVENT_CONTEXT_CHANGED: &str = "context://changed";
 pub const EVENT_DEVICE_AV_CHANGED: &str = "device://av-changed";
@@ -119,6 +120,10 @@ impl EventBus {
 
     pub fn emit_approval_expired(&self, payload: ApprovalExpiredPayload) {
         self.emit_raw(EVENT_AGENT_APPROVAL_EXPIRED, payload);
+    }
+
+    pub fn emit_agent_quotas_updated(&self, payload: Vec<AiToolQuotaStatus>) {
+        self.emit_raw(EVENT_AGENT_QUOTAS_UPDATED, payload);
     }
 
     pub fn emit_skill_progress(&self, payload: SkillExecutionResult) {

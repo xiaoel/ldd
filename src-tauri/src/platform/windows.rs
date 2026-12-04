@@ -13,6 +13,10 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
+use windows::UI::Notifications::Management::{
+    UserNotificationListener, UserNotificationListenerAccessStatus,
+};
+use windows::UI::Notifications::NotificationKinds;
 use windows::Win32::Foundation::{
     CloseHandle, GlobalFree, BOOL, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP,
     DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA,
@@ -75,11 +79,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::models::{
-    now_millis, AvDeviceState, DisplayMetrics, DockEdge, ForegroundContext, MediaCommand,
-    MediaControlAction, MediaSnapshot, SystemMetrics,
+    now_millis, AvDeviceState, DisplayMetrics, DockEdge, ForegroundContext,
+    GuardListenerAccessStatus, GuardListenerStatus, MediaCommand, MediaControlAction,
+    MediaSnapshot, SystemMetrics,
 };
 use crate::platform::{
-    classify_app_category, compute_canvas_placement, ClipboardReadResult, PlatformAdapter,
+    classify_app_category, compute_canvas_placement, CapturedSystemNotification,
+    ClipboardReadResult, PlatformAdapter,
 };
 
 const ISLAND_SUBCLASS_ID: usize = 0x4953_4C44; // "ISLD"
@@ -996,6 +1002,204 @@ impl PlatformAdapter for WindowsPlatformAdapter {
             Ok(())
         }
     }
+
+    fn get_notification_listener_status(&self) -> GuardListenerStatus {
+        query_winrt_listener_status()
+    }
+
+    fn request_notification_listener_access(&self) -> GuardListenerStatus {
+        request_winrt_listener_access()
+    }
+
+    fn poll_system_notifications(&self) -> Vec<CapturedSystemNotification> {
+        poll_winrt_toast_notifications()
+    }
+}
+
+fn map_winrt_access_status(status: UserNotificationListenerAccessStatus) -> GuardListenerAccessStatus {
+    match status {
+        UserNotificationListenerAccessStatus::Allowed => GuardListenerAccessStatus::Allowed,
+        UserNotificationListenerAccessStatus::Denied => GuardListenerAccessStatus::Denied,
+        UserNotificationListenerAccessStatus::Unspecified => GuardListenerAccessStatus::Unspecified,
+        _ => GuardListenerAccessStatus::Unsupported,
+    }
+}
+
+fn listener_status_detail(status: GuardListenerAccessStatus) -> String {
+    match status {
+        GuardListenerAccessStatus::Allowed => {
+            "已授权读取 Windows 通知中心，正在自动降噪拦截".to_string()
+        }
+        GuardListenerAccessStatus::Denied => {
+            "系统通知读取权限已被拒绝，请在 Windows 设置 → 隐私和安全性 → 通知 中允许 IslandAI 访问".to_string()
+        }
+        GuardListenerAccessStatus::Unspecified => {
+            "尚未请求 Windows 通知中心访问权限，点击「授权监听」即可开启".to_string()
+        }
+        GuardListenerAccessStatus::Unsupported => {
+            "当前运行环境不支持 Windows 通知中心监听（需 MSIX 打包身份或系统版本支持）".to_string()
+        }
+    }
+}
+
+fn query_winrt_listener_status() -> GuardListenerStatus {
+    let _com = ComMtaGuard::init();
+    let listener = match UserNotificationListener::Current() {
+        Ok(l) => l,
+        Err(err) => {
+            debug!(error = %err, "UserNotificationListener::Current() unavailable");
+            return GuardListenerStatus {
+                supported: false,
+                access_status: GuardListenerAccessStatus::Unsupported,
+                enabled: false,
+                captured_count: 0,
+                detail: format!("Windows 通知监听不可用（可能未打包或系统受限）: {err}"),
+            };
+        }
+    };
+
+    let access_status = match listener.GetAccessStatus() {
+        Ok(raw) => map_winrt_access_status(raw),
+        Err(err) => {
+            debug!(error = %err, "UserNotificationListener::GetAccessStatus() failed");
+            return GuardListenerStatus {
+                supported: false,
+                access_status: GuardListenerAccessStatus::Unsupported,
+                enabled: false,
+                captured_count: 0,
+                detail: format!("查询 Windows 通知权限状态失败: {err}"),
+            };
+        }
+    };
+
+    GuardListenerStatus {
+        supported: access_status != GuardListenerAccessStatus::Unsupported,
+        access_status,
+        enabled: false,
+        captured_count: 0,
+        detail: listener_status_detail(access_status),
+    }
+}
+
+fn request_winrt_listener_access() -> GuardListenerStatus {
+    let _com = ComMtaGuard::init();
+    let listener = match UserNotificationListener::Current() {
+        Ok(l) => l,
+        Err(err) => {
+            debug!(error = %err, "UserNotificationListener::Current() unavailable on request");
+            return GuardListenerStatus {
+                supported: false,
+                access_status: GuardListenerAccessStatus::Unsupported,
+                enabled: false,
+                captured_count: 0,
+                detail: format!("Windows 通知监听不可用（可能未打包或系统受限）: {err}"),
+            };
+        }
+    };
+
+    let access_status = match listener.RequestAccessAsync().and_then(|op| op.get()) {
+        Ok(raw) => map_winrt_access_status(raw),
+        Err(err) => {
+            warn!(error = %err, "UserNotificationListener::RequestAccessAsync() failed");
+            return GuardListenerStatus {
+                supported: false,
+                access_status: GuardListenerAccessStatus::Unsupported,
+                enabled: false,
+                captured_count: 0,
+                detail: format!("请求 Windows 通知权限失败: {err}"),
+            };
+        }
+    };
+
+    GuardListenerStatus {
+        supported: access_status != GuardListenerAccessStatus::Unsupported,
+        access_status,
+        enabled: false,
+        captured_count: 0,
+        detail: listener_status_detail(access_status),
+    }
+}
+
+fn poll_winrt_toast_notifications() -> Vec<CapturedSystemNotification> {
+    let _com = ComMtaGuard::init();
+    let Ok(listener) = UserNotificationListener::Current() else {
+        return Vec::new();
+    };
+    if listener.GetAccessStatus() != Ok(UserNotificationListenerAccessStatus::Allowed) {
+        return Vec::new();
+    }
+
+    let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) else {
+        return Vec::new();
+    };
+    let Ok(notifications) = op.get() else {
+        return Vec::new();
+    };
+
+    let count = notifications.Size().unwrap_or(0);
+    let mut captured = Vec::new();
+    let binding_name = HSTRING::from("ToastGeneric");
+
+    for idx in 0..count {
+        let Ok(notif) = notifications.GetAt(idx) else {
+            continue;
+        };
+        let Ok(id) = notif.Id() else {
+            continue;
+        };
+
+        let source = notif
+            .AppInfo()
+            .ok()
+            .and_then(|app| app.DisplayInfo().ok())
+            .and_then(|info| info.DisplayName().ok())
+            .map(|s| s.to_string().trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Windows 通知".to_string());
+
+        let texts: Vec<String> = notif
+            .Notification()
+            .ok()
+            .and_then(|n| n.Visual().ok())
+            .and_then(|v| v.GetBinding(&binding_name).ok())
+            .and_then(|b| b.GetTextElements().ok())
+            .map(|elems| {
+                let len = elems.Size().unwrap_or(0);
+                let mut out = Vec::new();
+                for i in 0..len {
+                    if let Ok(el) = elems.GetAt(i) {
+                        if let Ok(txt) = el.Text() {
+                            let trimmed = txt.to_string().trim().to_string();
+                            if !trimmed.is_empty() {
+                                out.push(trimmed);
+                            }
+                        }
+                    }
+                }
+                out
+            })
+            .unwrap_or_default();
+
+        if texts.is_empty() {
+            continue;
+        }
+
+        let title = texts[0].clone();
+        let body = if texts.len() > 1 {
+            texts[1..].join("\n")
+        } else {
+            String::new()
+        };
+
+        captured.push(CapturedSystemNotification {
+            id,
+            source,
+            title,
+            body,
+        });
+    }
+
+    captured
 }
 
 // ============================================================================

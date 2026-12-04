@@ -17,6 +17,7 @@ use tracing::{info, warn};
 use tracing_subscriber::{fmt, EnvFilter};
 
 use crate::commands::{open_or_focus_settings, reset_island_position_inner};
+use crate::core::agent_discovery::AgentDiscoveryService;
 use crate::core::calendar::CalendarService;
 use crate::core::clipboard::ClipboardService;
 use crate::core::companion::CompanionTracker;
@@ -40,7 +41,7 @@ use crate::models::{
     NotificationTone, QuickAskTogglePayload, QuickAskToggleSource, TeleprompterTogglePayload,
     TeleprompterToggleSource,
 };
-use crate::platform::create_platform_adapter;
+use crate::platform::{create_platform_adapter, PlatformAdapter};
 use crate::state::AppState;
 
 const TRAY_ID: &str = "island-ai-tray";
@@ -119,6 +120,7 @@ pub fn run() {
                 guard.clone(),
                 events.clone(),
             );
+            let agent_discovery = AgentDiscoveryService::new(storage.clone(), events.clone());
             let hit_test = HitTestController::new();
 
             let state = AppState {
@@ -138,6 +140,7 @@ pub fn run() {
                 updater,
                 last_foreground: last_foreground.clone(),
                 mcp: mcp.clone(),
+                agent_discovery: agent_discovery.clone(),
                 hit_test: hit_test.clone(),
                 platform: platform.clone(),
                 events: events.clone(),
@@ -240,6 +243,11 @@ pub fn run() {
             // 5. Start lightweight background pollers (media, context/AV, companion, telemetry, clipboard)
             start_media_poller(platform.clone(), lyrics, events.clone());
             start_context_and_av_poller(platform.clone(), last_foreground, events.clone());
+            if let Err(err) = agent_discovery.sync_installed_hook_script_if_needed() {
+                warn!(error = %err, "Failed to sync installed Claude Code hook script");
+            }
+            start_agent_discovery_poller(agent_discovery);
+            start_guard_notification_poller(state.guard.clone(), platform.clone());
             companion.start_polling(platform.clone());
             system_monitor.start_polling(platform.clone());
             clipboard.start_polling();
@@ -283,6 +291,8 @@ pub fn run() {
             commands::guard_clear_messages,
             commands::guard_summarize_folded,
             commands::guard_open_source,
+            commands::guard_get_listener_status,
+            commands::guard_request_listener_access,
             commands::autostart_get,
             commands::autostart_set,
             commands::system_open_url,
@@ -292,6 +302,13 @@ pub fn run() {
             commands::approval_respond,
             commands::mcp_get_connection_info,
             commands::agent_list_tasks,
+            commands::agent_get_quota_snapshots,
+            commands::agent_refresh_discovery,
+            commands::hooks_get_status,
+            commands::hooks_install_claude_code,
+            commands::hooks_uninstall_claude_code,
+            commands::hooks_install_workbuddy,
+            commands::hooks_uninstall_workbuddy,
             commands::av_get_device_state,
             commands::teleprompter_get_script,
             commands::teleprompter_save_script,
@@ -747,6 +764,35 @@ fn start_context_and_av_poller(
                 events.emit_device_av_changed(next_av.clone());
                 last_av = Some(next_av);
             }
+        }
+    });
+}
+
+fn start_agent_discovery_poller(agent_discovery: AgentDiscoveryService) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            let discovery = agent_discovery.clone();
+            let _ = tokio::task::spawn_blocking(move || discovery.poll_once()).await;
+        }
+    });
+}
+
+fn start_guard_notification_poller(
+    guard: NotificationGuardService,
+    platform: Arc<dyn PlatformAdapter>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(4));
+        loop {
+            interval.tick().await;
+            let guard_clone = guard.clone();
+            let platform_clone = platform.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                guard_clone.poll_and_ingest_from_platform(platform_clone.as_ref())
+            })
+            .await;
         }
     });
 }

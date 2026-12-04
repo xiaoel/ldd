@@ -149,6 +149,39 @@ export interface McpConnectionInfo {
   endpointUrl?: string;
 }
 
+export type AiToolId = 'claude-code' | 'codex' | 'cursor' | 'antigravity' | 'workbuddy';
+
+export interface AiToolQuotaStatus {
+  toolId: AiToolId;
+  name: string;
+  detected: boolean;
+  activeSessions: number;
+  todaySessions: number;
+  todayTokens?: number;
+  usedPercent?: number;
+  statusLabel: string;
+  resetHint?: string;
+  accentHex: string;
+  updatedAt: number;
+}
+
+export interface HookInstallStatus {
+  claudeCodeInstalled: boolean;
+  claudeSettingsPath: string;
+  hookScriptPath: string;
+  autoApproveLowRisk: boolean;
+  mcpPort: number;
+  workbuddyInstalled?: boolean;
+  workbuddySettingsPath?: string;
+  workbuddyAutoApproveLowRisk?: boolean;
+}
+
+export interface HookInstallResult {
+  ok: boolean;
+  message: string;
+  status: HookInstallStatus;
+}
+
 // ============================================================================
 // 5. Magic Slot AI Skill Pipeline & `.island` Recipe Schema (M04 / M14)
 // ============================================================================
@@ -406,6 +439,20 @@ export interface GuardIngestPayload {
   body: string;
 }
 
+export type GuardListenerAccessStatus =
+  | 'allowed'
+  | 'denied'
+  | 'unspecified'
+  | 'unsupported';
+
+export interface GuardListenerStatus {
+  supported: boolean;
+  accessStatus: GuardListenerAccessStatus;
+  enabled: boolean;
+  capturedCount: number;
+  detail: string;
+}
+
 export interface SkillUpsertPayload {
   manifest: SkillManifest;
 }
@@ -449,7 +496,7 @@ export interface MemoItem {
 }
 
 export type SttMode = 'cloud' | 'local';
-export type MeetingAudioSource = 'system_and_mic' | 'mic_only';
+export type MeetingAudioSource = 'system_and_mic' | 'mic_only' | 'system_only';
 
 export interface SttSettings {
   mode: SttMode;
@@ -766,11 +813,20 @@ export const COMMANDS = {
   GUARD_CLEAR_MESSAGES: 'guard_clear_messages',
   GUARD_SUMMARIZE_FOLDED: 'guard_summarize_folded',
   GUARD_OPEN_SOURCE: 'guard_open_source',
+  GUARD_GET_LISTENER_STATUS: 'guard_get_listener_status',
+  GUARD_REQUEST_LISTENER_ACCESS: 'guard_request_listener_access',
 
   // MCP / Agent Approval
   APPROVAL_RESPOND: 'approval_respond',
   MCP_GET_CONNECTION_INFO: 'mcp_get_connection_info',
   AGENT_LIST_TASKS: 'agent_list_tasks',
+  AGENT_GET_QUOTA_SNAPSHOTS: 'agent_get_quota_snapshots',
+  AGENT_REFRESH_DISCOVERY: 'agent_refresh_discovery',
+  HOOKS_GET_STATUS: 'hooks_get_status',
+  HOOKS_INSTALL_CLAUDE_CODE: 'hooks_install_claude_code',
+  HOOKS_UNINSTALL_CLAUDE_CODE: 'hooks_uninstall_claude_code',
+  HOOKS_INSTALL_WORKBUDDY: 'hooks_install_workbuddy',
+  HOOKS_UNINSTALL_WORKBUDDY: 'hooks_uninstall_workbuddy',
 
   // Teleprompter & AV Sensing (M06)
   AV_GET_DEVICE_STATE: 'av_get_device_state',
@@ -852,6 +908,7 @@ export const EVENTS = {
   AGENT_TASK_UPDATED: 'agent://task-updated',
   AGENT_APPROVAL_REQUESTED: 'agent://approval-requested',
   AGENT_APPROVAL_EXPIRED: 'agent://approval-expired',
+  AGENT_QUOTAS_UPDATED: 'agent://quotas-updated',
   SKILL_PROGRESS: 'skill://progress',
   CONTEXT_CHANGED: 'context://changed',
   DEVICE_AV_CHANGED: 'device://av-changed',
@@ -1021,6 +1078,14 @@ export interface CommandContractMap {
     args: { source: string };
     result: boolean;
   };
+  [COMMANDS.GUARD_GET_LISTENER_STATUS]: {
+    args: Record<string, never>;
+    result: GuardListenerStatus;
+  };
+  [COMMANDS.GUARD_REQUEST_LISTENER_ACCESS]: {
+    args: Record<string, never>;
+    result: GuardListenerStatus;
+  };
   [COMMANDS.APPROVAL_RESPOND]: {
     args: ApprovalRespondPayload;
     result: void;
@@ -1032,6 +1097,34 @@ export interface CommandContractMap {
   [COMMANDS.AGENT_LIST_TASKS]: {
     args: Record<string, never>;
     result: AgentTaskState[];
+  };
+  [COMMANDS.AGENT_GET_QUOTA_SNAPSHOTS]: {
+    args: Record<string, never>;
+    result: AiToolQuotaStatus[];
+  };
+  [COMMANDS.AGENT_REFRESH_DISCOVERY]: {
+    args: Record<string, never>;
+    result: AiToolQuotaStatus[];
+  };
+  [COMMANDS.HOOKS_GET_STATUS]: {
+    args: Record<string, never>;
+    result: HookInstallStatus;
+  };
+  [COMMANDS.HOOKS_INSTALL_CLAUDE_CODE]: {
+    args: { autoApproveLowRisk?: boolean };
+    result: HookInstallResult;
+  };
+  [COMMANDS.HOOKS_UNINSTALL_CLAUDE_CODE]: {
+    args: Record<string, never>;
+    result: HookInstallResult;
+  };
+  [COMMANDS.HOOKS_INSTALL_WORKBUDDY]: {
+    args: { autoApproveLowRisk?: boolean };
+    result: HookInstallResult;
+  };
+  [COMMANDS.HOOKS_UNINSTALL_WORKBUDDY]: {
+    args: Record<string, never>;
+    result: HookInstallResult;
   };
   [COMMANDS.AV_GET_DEVICE_STATE]: {
     args: Record<string, never>;
@@ -1235,6 +1328,7 @@ export interface EventPayloadMap {
   [EVENTS.AGENT_TASK_UPDATED]: AgentTaskState;
   [EVENTS.AGENT_APPROVAL_REQUESTED]: ApprovalRequest;
   [EVENTS.AGENT_APPROVAL_EXPIRED]: ApprovalExpiredPayload;
+  [EVENTS.AGENT_QUOTAS_UPDATED]: AiToolQuotaStatus[];
   [EVENTS.SKILL_PROGRESS]: SkillExecutionResult;
   [EVENTS.CONTEXT_CHANGED]: ForegroundContext;
   [EVENTS.DEVICE_AV_CHANGED]: AvDeviceState;

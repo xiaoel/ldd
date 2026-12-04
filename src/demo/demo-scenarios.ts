@@ -306,6 +306,7 @@ export async function triggerAgentRadarDemo(): Promise<void> {
     collapseExpanded: hasMedia,
     dismissSkillResult: true,
   });
+  void useAgentStore.getState().loadQuotas();
 
   const taskId = `demo_agent_${Date.now()}`;
   const steps: Array<
@@ -502,6 +503,8 @@ export async function resetAllDemoState(): Promise<void> {
   useAgentStore.getState().clearAllTasks();
   useSkillStore.getState().dismissResult();
   useMediaStore.getState().setMedia(null);
+  useTeleprompterStore.getState().resetVoiceCursor();
+  useTeleprompterStore.getState().setLastCapturedQuestion(null);
 
   await emitBridgeEvent(EVENTS.MEDIA_UPDATED, null);
   await emitBridgeEvent(EVENTS.DRAG_WAKE, { active: false, cursorX: 410 });

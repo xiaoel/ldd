@@ -2,6 +2,7 @@ import {
   COMMANDS,
   EVENTS,
   type AgentTaskState,
+  type AiToolQuotaStatus,
   type AppSettings,
   type AvDeviceState,
   type CalendarEvent,
@@ -16,9 +17,12 @@ import {
   type EventPayloadMap,
   type ForegroundContext,
   type GuardIngestPayload,
+  type GuardListenerStatus,
   type GuardMessage,
   type GuardMessagePriority,
   type GuardSettings,
+  type HookInstallResult,
+  type HookInstallStatus,
   type McpConnectionInfo,
   type MediaSnapshot,
   type MeetingAudioSource,
@@ -209,7 +213,31 @@ export async function listenCompanionPetBroadcast(
   });
 }
 
+function clearMockMeetingTimers(): void {
+  if (mockMeetingTickTimer !== null) {
+    window.clearInterval(mockMeetingTickTimer);
+    mockMeetingTickTimer = null;
+  }
+  if (mockMeetingTranscriptTimer !== null) {
+    window.clearInterval(mockMeetingTranscriptTimer);
+    mockMeetingTranscriptTimer = null;
+  }
+}
+
 export async function triggerDemoResetBroadcast(): Promise<void> {
+  clearMockMeetingTimers();
+  if (mockMeetingRecorder.isRecording) {
+    mockMeetingRecorder = {
+      ...mockMeetingRecorder,
+      activeNoteId: undefined,
+      isRecording: false,
+      isPaused: false,
+      audioLevel: 0,
+      liveTranscript: '',
+      statusText: undefined,
+    };
+    void emitBridgeEvent(EVENTS.MEETING_STATE_UPDATED, { ...mockMeetingRecorder });
+  }
   await emitInternalCrossWindow(DEMO_RESET_SYNC_EVENT, { at: Date.now() });
 }
 
@@ -405,6 +433,58 @@ export const BUILTIN_MOCK_SKILLS: SkillManifest[] = [
     shareable: true,
     builtin: true,
   },
+  {
+    id: 'builtin.local.csv-summary',
+    version: '1.0.0',
+    name: 'CSV 本地速览',
+    icon: 'table',
+    description: '零 API Key 本地解析 CSV / TSV 行列统计、表头与前 5 行样本',
+    acceptMime: ['text/csv', 'text/tab-separated-values', 'text/*'],
+    executor: { type: 'local_transform', transformId: 'csv_summary' },
+    output: { mode: 'text_card', autoCopy: false, allowPasteBack: true },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin.local.json-pretty',
+    version: '1.0.0',
+    name: 'JSON 格式化校验',
+    icon: 'braces',
+    description: '零 API Key 本地校验 JSON 语法并格式化缩进输出',
+    acceptMime: ['application/json', 'text/plain', 'text/*'],
+    executor: { type: 'local_transform', transformId: 'json_format' },
+    output: { mode: 'text_card', autoCopy: true, allowPasteBack: true },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin.local.strip-exif',
+    version: '1.0.0',
+    name: '图片去 EXIF 隐私',
+    icon: 'shield-check',
+    description: '零 API Key 本地剥离 JPEG/PNG 隐私元数据，生成纯净图片放回 AirShelf',
+    acceptMime: ['image/jpeg', 'image/png', 'image/*'],
+    executor: { type: 'local_transform', transformId: 'image_strip_exif' },
+    output: { mode: 'file_shelf', autoCopy: false, allowPasteBack: false },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
+  {
+    id: 'builtin.local.text-clean',
+    version: '1.0.0',
+    name: '文本去重清洗',
+    icon: 'eraser',
+    description: '零 API Key 本地去除重复行、空行与首尾多余空格',
+    acceptMime: ['text/plain', 'text/*'],
+    executor: { type: 'local_transform', transformId: 'text_clean' },
+    output: { mode: 'text_card', autoCopy: true, allowPasteBack: true },
+    author: 'IslandAI',
+    shareable: true,
+    builtin: true,
+  },
 ];
 
 function loadMockSettings(): AppSettings {
@@ -472,8 +552,83 @@ let mockAvState: AvDeviceState = { cameraActive: false, micActive: false };
 let mockShelf: ShelfItem[] = [];
 let mockMedia: MediaSnapshot | null = null;
 let mockTasks: AgentTaskState[] = [];
+let mockQuotas: AiToolQuotaStatus[] = [
+  {
+    toolId: 'claude-code',
+    name: 'Claude Code',
+    detected: true,
+    activeSessions: 1,
+    todaySessions: 3,
+    todayTokens: 148_200,
+    usedPercent: 30,
+    statusLabel: '工作中',
+    resetHint: '5h 窗口重置于 02:30',
+    accentHex: '#D97757',
+    updatedAt: Date.now(),
+  },
+  {
+    toolId: 'codex',
+    name: 'Codex CLI',
+    detected: true,
+    activeSessions: 0,
+    todaySessions: 2,
+    todayTokens: 42_600,
+    usedPercent: 9,
+    statusLabel: '已就绪',
+    resetHint: '日额度重置于 08:00',
+    accentHex: '#10A37F',
+    updatedAt: Date.now(),
+  },
+  {
+    toolId: 'cursor',
+    name: 'Cursor',
+    detected: true,
+    activeSessions: 0,
+    todaySessions: 1,
+    statusLabel: '已就绪',
+    accentHex: '#38BDF8',
+    updatedAt: Date.now(),
+  },
+  {
+    toolId: 'antigravity',
+    name: 'Antigravity',
+    detected: true,
+    activeSessions: 0,
+    todaySessions: 1,
+    statusLabel: '已就绪',
+    accentHex: '#6366F1',
+    updatedAt: Date.now(),
+  },
+  {
+    toolId: 'workbuddy',
+    name: 'WorkBuddy',
+    detected: true,
+    activeSessions: 0,
+    todaySessions: 1,
+    statusLabel: '已就绪',
+    accentHex: '#0EA5E9',
+    updatedAt: Date.now(),
+  },
+];
+let mockHookStatus: HookInstallStatus = {
+  claudeCodeInstalled: false,
+  claudeSettingsPath: '~/.claude/settings.json',
+  hookScriptPath: '.../hooks/island-claude-hook.mjs',
+  autoApproveLowRisk: true,
+  mcpPort: 37421,
+  workbuddyInstalled: false,
+  workbuddySettingsPath: '~/.workbuddy/settings.json',
+  workbuddyAutoApproveLowRisk: true,
+};
 let mockCustomSkills: SkillManifest[] = [];
 let mockGuardMessages: GuardMessage[] = [];
+let mockGuardListenerStatus: GuardListenerStatus = {
+  supported: true,
+  accessStatus: 'unspecified',
+  enabled: true,
+  capturedCount: 0,
+  detail: '点击下方按钮授权 WinRT 通知监听（浏览器演示模式）',
+};
 let mockSkillRunsToday = 6;
 let mockApprovalsToday = 3;
 let mockContext: ForegroundContext = {
@@ -604,6 +759,7 @@ let mockMeetingRecorder: MeetingRecorderState = {
 };
 
 let mockMeetingTickTimer: number | null = null;
+let mockMeetingTranscriptTimer: number | null = null;
 let mockModelDownloadTimer: number | null = null;
 let mockUpdaterTimer: number | null = null;
 
@@ -903,6 +1059,28 @@ function runMockSkillExecution(skillId: string, inputs: ShelfItem[]): { runId: s
       `### 下周计划\n` +
       `- [ ] 完成客户端打包回归验收与更新渠道联调\n` +
       `- [ ] 跟进周会待办事项并同步相关干系人`,
+    'builtin.local.csv-summary':
+      `【CSV 本地速览 · ${inputLabel}（零 API Key）】\n` +
+      `• 行数统计：共 48 行数据（含表头），5 列字段\n` +
+      `• 表头字段：date, channel, clicks, conversions, revenue\n` +
+      `• 前 3 行样本：\n` +
+      `  1) 2026-12-01 | organic | 1,420 | 96 | ¥8,640\n` +
+      `  2) 2026-12-02 | referral | 980 | 74 | ¥6,290\n` +
+      `  3) 2026-12-03 | direct | 1,685 | 118 | ¥10,420`,
+    'builtin.local.json-pretty':
+      `{\n` +
+      `  "status": "valid",\n` +
+      `  "source": "${inputLabel}",\n` +
+      `  "mode": "local_transform",\n` +
+      `  "formatted": true,\n` +
+      `  "keys": ["id", "version", "executor", "output"]\n` +
+      `}`,
+    'builtin.local.strip-exif':
+      `【EXIF 隐私剥离完成 · ${inputLabel}】\n` +
+      `已清除 GPS 经纬度、相机型号、拍摄时间与软件指纹等元数据，纯净图片已放回 AirShelf 暂存架，可直接拖出分享。`,
+    'builtin.local.text-clean':
+      `【文本去重清洗完成 · ${inputLabel}】\n` +
+      `• 原始行数：24 行 → 清洗后：16 行（已剔除 5 行重复、3 行空白，并修剪首尾多余空格，结果已自动复制）`,
   };
 
   const fullText =
@@ -926,7 +1104,21 @@ function runMockSkillExecution(skillId: string, inputs: ShelfItem[]): { runId: s
     } else {
       window.clearInterval(timer);
       const outputFiles: ShelfItem[] = [];
-      if (skill.output.mode === 'file_shelf' && fullText.trim()) {
+      if (skill.id === 'builtin.local.strip-exif') {
+        const rawName = inputs[0]?.name?.trim() || 'image';
+        const stem = rawName.replace(/\.[^/.]+$/, '') || 'image';
+        const cleanFile: ShelfItem = {
+          id: `shelf_skill_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          kind: 'image',
+          name: `${stem}_clean.png`,
+          previewText: '已剥离 EXIF 隐私元数据',
+          mimeType: 'image/png',
+          sizeBytes: 48_210,
+          createdAt: Date.now(),
+        };
+        mockShelf = [cleanFile, ...mockShelf];
+        outputFiles.push(cleanFile);
+      } else if (skill.output.mode === 'file_shelf' && fullText.trim()) {
         const safeName =
           skill.name.trim().replace(/[\\/:*?"<>|]/g, '_') || 'skill-output';
         const fileItem: ShelfItem = {
@@ -1552,6 +1744,19 @@ async function handleMockCommand<K extends CommandName>(
       return false as CommandContractMap[K]['result'];
     }
 
+    case COMMANDS.GUARD_GET_LISTENER_STATUS:
+      return { ...mockGuardListenerStatus } as CommandContractMap[K]['result'];
+
+    case COMMANDS.GUARD_REQUEST_LISTENER_ACCESS: {
+      mockGuardListenerStatus = {
+        ...mockGuardListenerStatus,
+        accessStatus: 'allowed',
+        capturedCount: Math.max(3, mockGuardListenerStatus.capturedCount),
+        detail: '已授权 WinRT Toast 通知监听，正在每 4 秒自动静默接管系统通知',
+      };
+      return { ...mockGuardListenerStatus } as CommandContractMap[K]['result'];
+    }
+
     case COMMANDS.APPROVAL_RESPOND: {
       mockApprovalsToday += 1;
       const payload = args as CommandContractMap[typeof COMMANDS.APPROVAL_RESPOND]['args'];
@@ -1570,6 +1775,94 @@ async function handleMockCommand<K extends CommandName>(
 
     case COMMANDS.AGENT_LIST_TASKS:
       return [...mockTasks] as CommandContractMap[K]['result'];
+
+    case COMMANDS.AGENT_GET_QUOTA_SNAPSHOTS:
+      return structuredClone(mockQuotas) as CommandContractMap[K]['result'];
+
+    case COMMANDS.AGENT_REFRESH_DISCOVERY: {
+      const now = Date.now();
+      mockQuotas = mockQuotas.map((q) => ({ ...q, updatedAt: now }));
+      const snapshot = structuredClone(mockQuotas);
+      void emitBridgeEvent(EVENTS.AGENT_QUOTAS_UPDATED, snapshot);
+      return snapshot as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.HOOKS_GET_STATUS:
+      return { ...mockHookStatus } as CommandContractMap[K]['result'];
+
+    case COMMANDS.HOOKS_INSTALL_CLAUDE_CODE: {
+      const payload = args as
+        | CommandContractMap[typeof COMMANDS.HOOKS_INSTALL_CLAUDE_CODE]['args']
+        | undefined;
+      mockHookStatus = {
+        ...mockHookStatus,
+        claudeCodeInstalled: true,
+        autoApproveLowRisk: Boolean(payload?.autoApproveLowRisk ?? true),
+      };
+      void emitBridgeEvent(EVENTS.ISLAND_NOTIFY, {
+        id: `notify_hook_${Date.now()}`,
+        title: 'Claude Code Hooks 已接入',
+        body: '已写入 ~/.claude/settings.json（自动备份原配置）',
+        tone: 'good',
+        createdAt: Date.now(),
+      });
+      const result: HookInstallResult = {
+        ok: true,
+        message: '已写入 ~/.claude/settings.json（已自动备份原配置）',
+        status: { ...mockHookStatus },
+      };
+      return result as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.HOOKS_UNINSTALL_CLAUDE_CODE: {
+      mockHookStatus = {
+        ...mockHookStatus,
+        claudeCodeInstalled: false,
+      };
+      const result: HookInstallResult = {
+        ok: true,
+        message: '已安全移除 IslandAI Claude Code Hooks',
+        status: { ...mockHookStatus },
+      };
+      return result as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.HOOKS_INSTALL_WORKBUDDY: {
+      const payload = args as
+        | CommandContractMap[typeof COMMANDS.HOOKS_INSTALL_WORKBUDDY]['args']
+        | undefined;
+      mockHookStatus = {
+        ...mockHookStatus,
+        workbuddyInstalled: true,
+        workbuddyAutoApproveLowRisk: Boolean(payload?.autoApproveLowRisk ?? true),
+      };
+      void emitBridgeEvent(EVENTS.ISLAND_NOTIFY, {
+        id: `notify_hook_wb_${Date.now()}`,
+        title: 'WorkBuddy Hooks 已接入',
+        body: '已写入 ~/.workbuddy/settings.json（自动备份原配置）',
+        tone: 'good',
+        createdAt: Date.now(),
+      });
+      const result: HookInstallResult = {
+        ok: true,
+        message: '已写入 ~/.workbuddy/settings.json（已自动备份原配置）',
+        status: { ...mockHookStatus },
+      };
+      return result as CommandContractMap[K]['result'];
+    }
+
+    case COMMANDS.HOOKS_UNINSTALL_WORKBUDDY: {
+      mockHookStatus = {
+        ...mockHookStatus,
+        workbuddyInstalled: false,
+      };
+      const result: HookInstallResult = {
+        ok: true,
+        message: '已安全移除 IslandAI WorkBuddy Hooks',
+        status: { ...mockHookStatus },
+      };
+      return result as CommandContractMap[K]['result'];
+    }
 
     case COMMANDS.AV_GET_DEVICE_STATE:
       return { ...mockAvState } as CommandContractMap[K]['result'];
@@ -1870,25 +2163,35 @@ async function handleMockCommand<K extends CommandName>(
         audioSource,
         sttMode,
         liveTranscript: '',
-        statusText: sttMode === 'local' ? '本地离线转写就绪' : '云端转写就绪',
+        statusText:
+          audioSource === 'system_only'
+            ? '隐形听会中 · 仅采集系统音频'
+            : sttMode === 'local'
+              ? '本地离线转写就绪'
+              : '云端转写就绪',
       };
 
-      if (mockMeetingTickTimer !== null) {
-        window.clearInterval(mockMeetingTickTimer);
-      }
-      const demoLines = [
-        '大家下午好，我们先快速过一下本周的核心里程碑。',
-        '前端已经把结果卡片放宽并接入安全 Markdown 渲染，不再出现原始星号。',
-        '会议纪要支持系统声音与麦克风混录，离线模型按需下载不占安装包体积。',
-        '接下来确认 GitHub 一键更新的 SHA-256 校验与静默安装体验。',
-      ];
+      clearMockMeetingTimers();
+
+      const demoLines =
+        audioSource === 'system_only'
+          ? [
+              '面试官：你们的灵动岛在 Windows 共享屏幕时，怎么保证提词器不被腾讯会议和 OBS 录进去？',
+              '以及本地模型和云端 API 的密钥安全是如何隔离的？',
+              '如果用户不想安装本地大模型，前端透明窗口又是怎么做到零焦点抢占和 60fps 丝滑动画的？',
+              '最后一个问题：你们的 MCP 安全审批闸门在遇到高危命令时会怎么拦截？',
+            ]
+          : [
+              '大家下午好，我们先快速过一下本周的核心里程碑。',
+              '前端已经把结果卡片放宽并接入安全 Markdown 渲染，不再出现原始星号。',
+              '会议纪要支持系统声音与麦克风混录，离线模型按需下载不占安装包体积。',
+              '接下来确认 GitHub 一键更新的 SHA-256 校验与静默安装体验。',
+            ];
       let lineIdx = 0;
+
       mockMeetingTickTimer = window.setInterval(() => {
         if (!mockMeetingRecorder.isRecording) {
-          if (mockMeetingTickTimer !== null) {
-            window.clearInterval(mockMeetingTickTimer);
-            mockMeetingTickTimer = null;
-          }
+          clearMockMeetingTimers();
           return;
         }
         if (mockMeetingRecorder.isPaused) {
@@ -1898,32 +2201,47 @@ async function handleMockCommand<K extends CommandName>(
         }
         const nextSec = mockMeetingRecorder.elapsedSec + 1;
         const level = Number((0.18 + Math.random() * 0.72).toFixed(2));
-        let transcript = mockMeetingRecorder.liveTranscript;
-        if (nextSec % 4 === 0 && lineIdx < demoLines.length) {
-          const mm = String(Math.floor(nextSec / 60)).padStart(2, '0');
-          const ss = String(nextSec % 60).padStart(2, '0');
-          const chunk = `[${mm}:${ss}] ${demoLines[lineIdx]}`;
-          lineIdx += 1;
-          transcript = transcript ? `${transcript}\n${chunk}` : chunk;
-          mockMeetingNotes = mockMeetingNotes.map((n) =>
-            n.id === noteId
-              ? { ...n, transcript, durationSec: nextSec, updatedAt: Date.now() }
-              : n,
-          );
-          void emitBridgeEvent(EVENTS.MEETING_TRANSCRIPT_UPDATED, {
-            noteId,
-            transcript,
-            latestChunk: chunk,
-          });
-        }
         mockMeetingRecorder = {
           ...mockMeetingRecorder,
           elapsedSec: nextSec,
           audioLevel: level,
-          liveTranscript: transcript,
         };
         void emitBridgeEvent(EVENTS.MEETING_STATE_UPDATED, { ...mockMeetingRecorder });
       }, 1000);
+
+      mockMeetingTranscriptTimer = window.setInterval(() => {
+        if (!mockMeetingRecorder.isRecording) {
+          clearMockMeetingTimers();
+          return;
+        }
+        if (mockMeetingRecorder.isPaused || lineIdx >= demoLines.length) {
+          return;
+        }
+        const sec = mockMeetingRecorder.elapsedSec;
+        const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+        const ss = String(sec % 60).padStart(2, '0');
+        const chunk = `[${mm}:${ss}] ${demoLines[lineIdx]}`;
+        lineIdx += 1;
+        const transcript = mockMeetingRecorder.liveTranscript
+          ? `${mockMeetingRecorder.liveTranscript}\n${chunk}`
+          : chunk;
+
+        mockMeetingNotes = mockMeetingNotes.map((n) =>
+          n.id === noteId
+            ? { ...n, transcript, durationSec: Math.max(1, sec), updatedAt: Date.now() }
+            : n,
+        );
+        mockMeetingRecorder = {
+          ...mockMeetingRecorder,
+          liveTranscript: transcript,
+        };
+        void emitBridgeEvent(EVENTS.MEETING_TRANSCRIPT_UPDATED, {
+          noteId,
+          transcript,
+          latestChunk: chunk,
+        });
+        void emitBridgeEvent(EVENTS.MEETING_STATE_UPDATED, { ...mockMeetingRecorder });
+      }, 2500);
 
       void emitBridgeEvent(EVENTS.MEETING_STATE_UPDATED, { ...mockMeetingRecorder });
       return { ...mockMeetingRecorder } as CommandContractMap[K]['result'];
@@ -1942,10 +2260,7 @@ async function handleMockCommand<K extends CommandName>(
     }
 
     case COMMANDS.MEETING_STOP_RECORDING: {
-      if (mockMeetingTickTimer !== null) {
-        window.clearInterval(mockMeetingTickTimer);
-        mockMeetingTickTimer = null;
-      }
+      clearMockMeetingTimers();
       const noteId = mockMeetingRecorder.activeNoteId;
       const elapsed = mockMeetingRecorder.elapsedSec;
       const transcript =
