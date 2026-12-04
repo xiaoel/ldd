@@ -39,6 +39,15 @@ import { TeleprompterView } from '@/components/modules/TeleprompterView';
 import { GuardAlertBanner } from '@/components/modules/GuardAlertBanner';
 import { QuickAskView } from '@/components/modules/QuickAskView';
 import { SkillResultCard } from '@/components/modules/SkillResultCard';
+import { POPUP_RESIZE_LIMITS } from '@/components/common/ResizeHandle';
+
+function clampPopupHeight(
+  value: number | undefined,
+  limits: { defaultHeight: number; minHeight: number; maxHeight: number },
+): number {
+  const raw = typeof value === 'number' ? value : limits.defaultHeight;
+  return Math.min(limits.maxHeight, Math.max(limits.minHeight, raw));
+}
 
 const ISLAND_SPRING = {
   type: 'spring' as const,
@@ -126,6 +135,7 @@ export function IslandApp({ demoMode = false }: { demoMode?: boolean } = {}) {
   const hud = useIslandStore((s) => s.hud);
   const displayMetrics = useIslandStore((s) => s.displayMetrics);
   const dragPreview = useIslandStore((s) => s.dragPreview);
+  const resizeHeights = useIslandStore((s) => s.resizeHeights);
   const setDisplayMetrics = useIslandStore((s) => s.setDisplayMetrics);
   const setHovered = useIslandStore((s) => s.setHovered);
   const setExpanded = useIslandStore((s) => s.setExpanded);
@@ -418,7 +428,12 @@ export function IslandApp({ demoMode = false }: { demoMode?: boolean } = {}) {
       const expandedTeleprompter = teleprompterMode === 'ai_assist' || isEditingScript;
       return {
         width: 620,
-        height: expandedTeleprompter ? 236 : 128,
+        height: expandedTeleprompter
+          ? clampPopupHeight(
+              resizeHeights.teleprompter,
+              POPUP_RESIZE_LIMITS.teleprompter,
+            )
+          : 128,
         borderRadius: 22,
       };
     }
@@ -428,7 +443,9 @@ export function IslandApp({ demoMode = false }: { demoMode?: boolean } = {}) {
     if (modalKind === 'quick_ask') {
       return {
         width: 580,
-        height: quickAskHasResult ? 256 : 80,
+        height: quickAskHasResult
+          ? clampPopupHeight(resizeHeights.quick_ask, POPUP_RESIZE_LIMITS.quick_ask)
+          : 80,
         borderRadius: 24,
       };
     }
@@ -544,7 +561,18 @@ export function IslandApp({ demoMode = false }: { demoMode?: boolean } = {}) {
         : Math.max(288, Math.min(532, anchorLocalX));
 
   const pillBlockH = geometry.height + (isSideCompactView && hasSatellite ? 44 : 0);
-  const extraBelowH = showResultCard ? 360 : showMeetingPrompt ? 48 : 0;
+  const resultCardBodyHeight = Math.min(
+    POPUP_RESIZE_LIMITS.skill_result.maxHeight,
+    Math.max(
+      POPUP_RESIZE_LIMITS.skill_result.minHeight,
+      resizeHeights.skill_result ?? POPUP_RESIZE_LIMITS.skill_result.defaultHeight,
+    ),
+  );
+  const extraBelowH = showResultCard
+    ? Math.min(560, Math.max(360, resultCardBodyHeight + 120))
+    : showMeetingPrompt
+      ? 48
+      : 0;
   const sideTotalH = Math.min(624, pillBlockH + extraBelowH);
   const sideAnchorTop = Math.round(
     Math.max(8, Math.min(640 - sideTotalH - 8, anchorLocalY - pillBlockH / 2)),

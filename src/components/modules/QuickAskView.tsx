@@ -12,9 +12,15 @@ import {
 } from 'lucide-react';
 import { COMMANDS } from '@contracts/ipc';
 import { useQuickAskStore } from '@/stores/quick-ask-store';
+import { useIslandStore } from '@/stores/island-store';
 import { getLatestClipboardItem, useClipboardStore } from '@/stores/clipboard-store';
 import { copyToClipboard } from '@/lib/format';
 import { invokeCommand, openSettingsWindow } from '@/lib/tauri-bridge';
+import {
+  POPUP_RESIZE_LIMITS,
+  RESIZE_STORAGE_KEYS,
+  ResizeHandle,
+} from '@/components/common/ResizeHandle';
 
 export function QuickAskView() {
   const prompt = useQuickAskStore((s) => s.prompt);
@@ -29,6 +35,9 @@ export function QuickAskView() {
   const execute = useQuickAskStore((s) => s.execute);
   const pasteBack = useQuickAskStore((s) => s.pasteBack);
   const closeQuickAsk = useQuickAskStore((s) => s.closeQuickAsk);
+  const setResizeHeight = useIslandStore((s) => s.setResizeHeight);
+
+  const quickAskLimits = POPUP_RESIZE_LIMITS.quick_ask;
 
   const clipboardItems = useClipboardStore((s) => s.items);
   const latestClip = getLatestClipboardItem(clipboardItems);
@@ -171,7 +180,7 @@ export function QuickAskView() {
 
       {/* Streaming Answer / Error Expansion Area */}
       {hasResultArea && (
-        <div className="mt-2.5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-white/[0.035] ring-1 ring-white/[0.08]">
+        <div className="relative mt-2.5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-white/[0.035] ring-1 ring-white/[0.08]">
           {status === 'failed' ? (
             <div className="flex flex-1 items-center justify-between gap-3 px-3.5 py-2.5 text-[11.5px] text-amber-200">
               <span className="line-clamp-2 flex-1 leading-relaxed">
@@ -238,6 +247,14 @@ export function QuickAskView() {
               )}
             </>
           )}
+          <ResizeHandle
+            storageKey={RESIZE_STORAGE_KEYS.quick_ask}
+            defaultSize={{ width: 580, height: quickAskLimits.defaultHeight }}
+            minHeight={quickAskLimits.minHeight}
+            maxHeight={quickAskLimits.maxHeight}
+            onChange={(size) => setResizeHeight('quick_ask', size.height)}
+            className="bottom-1.5 right-2"
+          />
         </div>
       )}
     </div>

@@ -511,7 +511,7 @@ export function MemoPanel() {
                             }
                           }}
                           placeholder="输入备忘正文（支持 Markdown，Ctrl+Enter 保存）..."
-                          className="island-scroll w-full resize-none rounded-lg bg-black/50 px-2.5 py-1.5 text-[11px] leading-relaxed text-zinc-200 placeholder-zinc-500 ring-1 ring-white/12 focus:outline-none focus:ring-white/30 select-text"
+                          className="island-scroll w-full min-h-[72px] max-h-[200px] resize-y rounded-lg bg-black/50 px-2.5 py-1.5 text-[11px] leading-relaxed text-zinc-200 placeholder-zinc-500 ring-1 ring-white/12 focus:outline-none focus:ring-white/30 select-text"
                         />
                         <div className="flex items-center justify-end gap-1.5">
                           <button

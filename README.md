@@ -138,7 +138,7 @@ Built with **Tauri v2**, **Rust**, **React 19**, **TypeScript**, **Framer Motion
 
 ## Platform Support & Downloads
 
-Current release: **`v1.3.1`** on **[GitHub Releases](https://github.com/xiaoel/ldd/releases/latest)**.
+Current release: **`v1.4.0`** on **[GitHub Releases](https://github.com/xiaoel/ldd/releases/latest)**.
 
 ### Windows 10 / 11 (`x64`)
 
@@ -208,5 +208,5 @@ pnpm tauri build
 
 ### Automated GitHub Actions Releases & Web Demo
 
-- **Desktop Releases (`.github/workflows/release.yml`)**: Pushing a version tag (e.g., `git tag v1.3.1 && git push origin v1.3.1`) or triggering `workflow_dispatch` runs `tsc --noEmit`, `pnpm build`, `cargo clippy`, and `cargo test`, then builds and publishes universal macOS (`.dmg` / `.app.tar.gz` + `island-mcp-stdio`) and Windows x64 (`NSIS`, `MSI`, portable `.exe`) assets to GitHub Releases.
+- **Desktop Releases (`.github/workflows/release.yml`)**: Pushing a version tag (e.g., `git tag v1.4.0 && git push origin v1.4.0`) or triggering `workflow_dispatch` runs `tsc --noEmit`, `pnpm build`, `cargo clippy`, and `cargo test`, then builds and publishes universal macOS (`.dmg` / `.app.tar.gz` + `island-mcp-stdio`) and Windows x64 (`NSIS`, `MSI`, portable `.exe`) assets to GitHub Releases.
 - **GitHub Pages Web Demo (`.github/workflows/pages.yml`)**: Pushing frontend changes to `main` (or triggering `workflow_dispatch`) validates TypeScript, runs `pnpm build:demo`, and deploys `dist` to [https://xiaoel.github.io/ldd/](https://xiaoel.github.io/ldd/).

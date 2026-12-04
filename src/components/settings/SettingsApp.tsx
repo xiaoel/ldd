@@ -2679,7 +2679,7 @@ export function SettingsApp() {
                   rows={5}
                   value={scriptDraft}
                   onChange={(e) => setScriptDraft(e.target.value)}
-                  className="island-scroll w-full resize-none rounded-xl bg-black/50 p-3 text-[12.5px] leading-relaxed text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                  className="island-scroll w-full min-h-[120px] max-h-[280px] resize-y rounded-xl bg-black/50 p-3 text-[12.5px] leading-relaxed text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
                 />
               </div>
 
@@ -2691,7 +2691,7 @@ export function SettingsApp() {
                   rows={2}
                   value={notesDraft}
                   onChange={(e) => setNotesDraft(e.target.value)}
-                  className="island-scroll w-full resize-none rounded-xl bg-black/50 p-3 text-[12px] leading-relaxed text-zinc-200 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+                  className="island-scroll w-full min-h-[64px] max-h-[200px] resize-y rounded-xl bg-black/50 p-3 text-[12px] leading-relaxed text-zinc-200 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
                 />
               </div>
             </div>

@@ -24,6 +24,11 @@ import { COMMANDS } from '@contracts/ipc';
 import { invokeCommand, openSettingsWindow } from '@/lib/tauri-bridge';
 import { SkillIcon } from '@/components/island/SkillIcon';
 import { MarkdownContent } from '@/components/common/MarkdownContent';
+import {
+  POPUP_RESIZE_LIMITS,
+  RESIZE_STORAGE_KEYS,
+  ResizeHandle,
+} from '@/components/common/ResizeHandle';
 
 interface SkillResultCardProps {
   onLayoutSync: () => void;
@@ -43,11 +48,25 @@ export const SkillResultCard = forwardRef<HTMLDivElement, SkillResultCardProps>(
     const upsertMemo = useMemoStore((s) => s.upsertMemo);
     const pushNotification = useIslandStore((s) => s.pushNotification);
     const isIslandExpanded = useIslandStore((s) => s.isExpanded || s.isPinned);
+    const resizeHeights = useIslandStore((s) => s.resizeHeights);
+    const setResizeHeight = useIslandStore((s) => s.setResizeHeight);
 
     const [copied, setCopied] = useState(false);
     const [savedMemo, setSavedMemo] = useState(false);
     const [savingMemo, setSavingMemo] = useState(false);
     const [isEnlarged, setIsEnlarged] = useState(false);
+
+    const cardResizeLimits = POPUP_RESIZE_LIMITS.skill_result;
+    const cardWidth = isEnlarged ? 660 : 580;
+    const cardDefaultBodyHeight = isEnlarged ? 360 : cardResizeLimits.defaultHeight;
+    const cardBodyMaxHeight = Math.min(
+      cardResizeLimits.maxHeight,
+      Math.max(
+        cardResizeLimits.minHeight,
+        resizeHeights.skill_result ?? cardDefaultBodyHeight,
+      ),
+    );
+
     const dragCleanupRef = useRef<(() => void) | null>(null);
     const bodyScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -380,9 +399,8 @@ export const SkillResultCard = forwardRef<HTMLDivElement, SkillResultCardProps>(
         ) : (
           <div
             ref={bodyScrollRef}
-            className={`island-scroll mt-2.5 overflow-y-auto rounded-xl bg-white/[0.035] px-3.5 py-2.5 ring-1 ring-white/[0.07] transition-[max-height] duration-200 ${
-              isEnlarged ? 'max-h-[380px]' : 'max-h-[240px]'
-            }`}
+            className="island-scroll mt-2.5 overflow-y-auto rounded-xl bg-white/[0.035] px-3.5 py-2.5 ring-1 ring-white/[0.07] transition-[max-height] duration-200"
+            style={{ maxHeight: `${cardBodyMaxHeight}px` }}
           >
             <MarkdownContent
               content={displayText || '正在等待模型响应...'}
@@ -430,6 +448,19 @@ export const SkillResultCard = forwardRef<HTMLDivElement, SkillResultCardProps>(
             ))}
           </div>
         )}
+
+        <ResizeHandle
+          key={isEnlarged ? 'skill-result-enlarged' : 'skill-result-normal'}
+          storageKey={RESIZE_STORAGE_KEYS.skill_result}
+          defaultSize={{ width: cardWidth, height: cardDefaultBodyHeight }}
+          minHeight={cardResizeLimits.minHeight}
+          maxHeight={cardResizeLimits.maxHeight}
+          onChange={(size) => {
+            setResizeHeight('skill_result', size.height);
+            onLayoutSync();
+          }}
+          className="bottom-2 right-2"
+        />
       </motion.div>
     );
   },

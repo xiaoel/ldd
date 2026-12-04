@@ -33,6 +33,11 @@ import { useIslandStore } from '@/stores/island-store';
 import { copyToClipboard, formatBytes, readFromClipboard } from '@/lib/format';
 import { advanceScriptCursor, extractRecentQuestion, tokenizeScript } from '@/lib/script-aligner';
 import { openSettingsWindow } from '@/lib/tauri-bridge';
+import {
+  POPUP_RESIZE_LIMITS,
+  RESIZE_STORAGE_KEYS,
+  ResizeHandle,
+} from '@/components/common/ResizeHandle';
 
 interface ScriptTemplate {
   id: string;
@@ -152,6 +157,9 @@ export function TeleprompterView() {
   const startNativeDrag = useShelfStore((s) => s.startNativeDrag);
   const setExpanded = useIslandStore((s) => s.setExpanded);
   const pushNotification = useIslandStore((s) => s.pushNotification);
+  const setResizeHeight = useIslandStore((s) => s.setResizeHeight);
+
+  const teleprompterResizeLimits = POPUP_RESIZE_LIMITS.teleprompter;
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -870,7 +878,15 @@ export function TeleprompterView() {
 
       {/* Mode 1B: Inline Script & Context Editor */}
       {mode === 'script' && isEditingScript && (
-        <div className="flex flex-1 flex-col gap-2 overflow-hidden p-3">
+        <div className="relative flex flex-1 flex-col gap-2 overflow-hidden p-3">
+          <ResizeHandle
+            storageKey={RESIZE_STORAGE_KEYS.teleprompter}
+            defaultSize={{ width: 620, height: teleprompterResizeLimits.defaultHeight }}
+            minHeight={teleprompterResizeLimits.minHeight}
+            maxHeight={teleprompterResizeLimits.maxHeight}
+            onChange={(size) => setResizeHeight('teleprompter', size.height)}
+            className="bottom-2 right-2"
+          />
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <span className="text-[10.5px] text-zinc-400">快捷示范模板：</span>
@@ -913,7 +929,7 @@ export function TeleprompterView() {
             value={draftScript}
             onChange={(e) => setDraftScript(e.target.value)}
             placeholder="输入你的口播稿件或汇报提纲..."
-            className="island-scroll flex-1 resize-none rounded-xl bg-black/55 px-3 py-2 text-[12px] leading-relaxed text-zinc-100 placeholder-zinc-500 ring-1 ring-white/10 focus:outline-none focus:ring-white/25 select-text"
+            className="island-scroll min-h-[96px] max-h-[260px] flex-1 resize-y rounded-xl bg-black/55 px-3 py-2 text-[12px] leading-relaxed text-zinc-100 placeholder-zinc-500 ring-1 ring-white/10 focus:outline-none focus:ring-white/25 select-text"
           />
 
           <input
@@ -928,7 +944,15 @@ export function TeleprompterView() {
 
       {/* Mode 2: Real-Time Meeting / Interview AI Assist */}
       {mode === 'ai_assist' && (
-        <div className="flex flex-1 flex-col gap-2 overflow-hidden p-3">
+        <div className="relative flex flex-1 flex-col gap-2 overflow-hidden p-3">
+          <ResizeHandle
+            storageKey={RESIZE_STORAGE_KEYS.teleprompter}
+            defaultSize={{ width: 620, height: teleprompterResizeLimits.defaultHeight }}
+            minHeight={teleprompterResizeLimits.minHeight}
+            maxHeight={teleprompterResizeLimits.maxHeight}
+            onChange={(size) => setResizeHeight('teleprompter', size.height)}
+            className="bottom-2 right-2"
+          />
           {/* Stealth Meeting AI Copilot Bar */}
           <div className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-2.5 py-1.5 ring-1 ring-white/[0.08]">
             {!recorder.isRecording ? (

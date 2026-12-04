@@ -497,7 +497,7 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
               rows={2}
               value={editingDraft.systemPrompt}
               onChange={(e) => setEditingDraft({ ...editingDraft, systemPrompt: e.target.value })}
-              className="island-scroll w-full resize-none rounded-xl bg-black/50 p-2.5 text-[12px] leading-relaxed text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+              className="island-scroll w-full min-h-[64px] max-h-[220px] resize-y rounded-xl bg-black/50 p-2.5 text-[12px] leading-relaxed text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
             />
           </div>
 
@@ -511,7 +511,7 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
               onChange={(e) =>
                 setEditingDraft({ ...editingDraft, userPromptTemplate: e.target.value })
               }
-              className="island-scroll w-full resize-none rounded-xl bg-black/50 p-2.5 text-[12px] leading-relaxed text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+              className="island-scroll w-full min-h-[64px] max-h-[220px] resize-y rounded-xl bg-black/50 p-2.5 text-[12px] leading-relaxed text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
             />
           </div>
 
@@ -610,7 +610,7 @@ export function SkillStudioTab({ onToast }: SkillStudioTabProps) {
             value={importRaw}
             onChange={(e) => setImportRaw(e.target.value)}
             placeholder="粘贴 ISLAND-SKILL-V1:... 短口令，或完整 .island JSON 配方（自动校验安全性并剥离私钥）"
-            className="island-scroll w-full resize-none rounded-xl bg-black/55 p-3 font-mono-num text-[11.5px] leading-relaxed text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
+            className="island-scroll w-full min-h-[96px] max-h-[220px] resize-y rounded-xl bg-black/55 p-3 font-mono-num text-[11.5px] leading-relaxed text-zinc-100 placeholder-zinc-600 ring-1 ring-white/10 focus:outline-none focus:ring-white/30"
           />
           <div className="flex justify-end gap-2">
             <button

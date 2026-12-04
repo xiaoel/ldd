@@ -34,6 +34,10 @@ import { startCalendarTicker, useCalendarStore } from './calendar-store';
 import { useMemoStore } from './memo-store';
 import { useMeetingStore } from './meeting-store';
 import { useUpdaterStore } from './updater-store';
+import {
+  loadPersistedResizeHeight,
+  type ResizeAreaKey,
+} from '@/components/common/ResizeHandle';
 
 export type ExpandedTab =
   | 'media'
@@ -44,6 +48,9 @@ export type ExpandedTab =
   | 'inbox'
   | 'agent';
 export type ModalKind = 'approval' | 'teleprompter' | 'guard_alert' | 'quick_ask' | null;
+
+/** User-resizable island popups persisted by `ResizeHandle`. */
+export type PopupResizeKey = ResizeAreaKey;
 
 const NOTIFY_AUTO_DISMISS_MS = 3000;
 const HUD_AUTO_DISMISS_MS = 1800;
@@ -71,12 +78,16 @@ interface IslandStoreState {
   displayMetrics: DisplayMetrics | null;
   dragPreview: IslandDragPreviewPayload | null;
 
+  // User-dragged popup heights (clamped by IslandApp / ResizeHandle)
+  resizeHeights: Partial<Record<PopupResizeKey, number>>;
+
   // Actions
   setHovered: (hovered: boolean) => void;
   setFullscreenHidden: (hidden: boolean) => void;
   setDisplayMetrics: (metrics: DisplayMetrics | null) => void;
   loadDisplayMetrics: () => Promise<void>;
   setDragPreview: (preview: IslandDragPreviewPayload | null) => void;
+  setResizeHeight: (key: PopupResizeKey, height: number | null) => void;
   setExpanded: (expanded: boolean, tab?: ExpandedTab) => void;
   togglePinned: () => void;
   setActiveTab: (tab: ExpandedTab) => void;
@@ -92,6 +103,13 @@ interface IslandStoreState {
 
 let notifyTimer: number | null = null;
 let hudTimer: number | null = null;
+
+// Restore persisted popup heights before the first render to avoid a resize jump.
+const initialResizeHeights: Partial<Record<PopupResizeKey, number>> = {
+  quick_ask: loadPersistedResizeHeight('quick_ask'),
+  teleprompter: loadPersistedResizeHeight('teleprompter'),
+  skill_result: loadPersistedResizeHeight('skill_result'),
+};
 
 export const useIslandStore = create<IslandStoreState>((set, get) => ({
   isExpanded: false,
@@ -109,6 +127,7 @@ export const useIslandStore = create<IslandStoreState>((set, get) => ({
   fullscreenHidden: false,
   displayMetrics: null,
   dragPreview: null,
+  resizeHeights: initialResizeHeights,
 
   setHovered: (hovered) => set({ isHovered: hovered }),
 
@@ -126,6 +145,18 @@ export const useIslandStore = create<IslandStoreState>((set, get) => ({
   },
 
   setDragPreview: (preview) => set({ dragPreview: preview?.active ? preview : null }),
+
+  setResizeHeight: (key, height) =>
+    set((state) => {
+      if (height === null) {
+        if (!(key in state.resizeHeights)) return state;
+        const next = { ...state.resizeHeights };
+        delete next[key];
+        return { resizeHeights: next };
+      }
+      if (state.resizeHeights[key] === height) return state;
+      return { resizeHeights: { ...state.resizeHeights, [key]: height } };
+    }),
 
   setExpanded: (expanded, tab) => {
     if (!expanded) {
